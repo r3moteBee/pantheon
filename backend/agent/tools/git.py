@@ -12,13 +12,13 @@ SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "git_sync_repo",
             "description": (
-                "Clone or update the project's bound repo locally and return the checkout path. Run it first; "
-                "git_* tools and run_command then use that checkout (also readable via read_file under "
-                "'repos/<owner>__<repo>/')."
+                "Clone/update the bound GitHub repo, or open/create local repo `repo` (repos/local/<repo>/). "
+                "Run it first; pass the same `repo` to git_* and run_command."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "repo": {"type": "string"},
                     "branch": {
                         "type": "string",
                         "description": "Branch to check out (created if missing)."
@@ -39,7 +39,9 @@ SCHEMAS: list[dict[str, Any]] = [
             "description": "git status of the local checkout.",
             "parameters": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "repo": {"type": "string"}
+                },
                 "additionalProperties": False
             }
         }
@@ -52,6 +54,7 @@ SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "repo": {"type": "string"},
                     "branch_name": {
                         "type": "string"
                     }
@@ -66,16 +69,17 @@ SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "git_merge",
             "description": (
-                "Merge a branch into the current branch of the local checkout - the only correct way to merge. "
+                "Merge a branch into the current branch - the only correct way to merge. "
                 "On conflicts it returns the hunks: edit only those, then git_commit. abort=true abandons the "
                 "merge."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "repo": {"type": "string"},
                     "branch": {
                         "type": "string",
-                        "description": "Branch to merge in (origin/<branch> tried automatically)."
+                        "description": "Branch to merge in."
                     },
                     "message": {
                         "type": "string"
@@ -93,19 +97,20 @@ SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "git_commit",
             "description": (
-                "Stage and commit on the current branch of the local checkout; refuses unresolved conflict "
+                "Stage and commit on the current branch; refuses unresolved conflict "
                 "markers. Check the branch named in the result."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "repo": {"type": "string"},
                     "message": {
                         "type": "string"
                     },
                     "files": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Paths to stage (default: all changes)."
+                        "description": "Paths to stage (default: all)."
                     }
                 },
                 "required": ["message"],
@@ -121,6 +126,7 @@ SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "repo": {"type": "string"},
                     "title": {
                         "type": "string"
                     },
@@ -154,9 +160,45 @@ def _bad_branch(name: str) -> str | None:
 NEEDS_CHECKOUT = frozenset({"git_status", "git_create_branch", "git_merge", "git_commit", "git_push_pr"})
 
 
+def _local_target(project: str, tool_args: dict[str, Any]) -> tuple[str | None, str | None]:
+    """(local repo name, error) for this call: the `repo` argument, else - in a
+    project with no GitHub repo bound - its only local repo. (None, None) means
+    the bound GitHub checkout."""
+    from integrations import local_repos as _lr
+    name = (tool_args.get("repo") or "").strip()
+    if name:
+        try:
+            return _lr.validate_name(name), None
+        except _lr.LocalRepoError as e:
+            return None, str(e)
+    if _ws._resolve_repo_checkout(project) is not None:
+        return None, None
+    try:
+        from api.connections import get_project_repo_for_tools
+        if get_project_repo_for_tools(project):
+            return None, None
+    except Exception:
+        return None, None
+    local = _lr.names(project)
+    return (local[0], None) if len(local) == 1 else (None, None)
+
+
+def _local_hint(project: str) -> str:
+    from integrations import local_repos as _lr
+    local = _lr.names(project)
+    have = (f" Local repos here: {', '.join(local)}." if local else "")
+    return (" To keep code in Pantheon instead, call git_sync_repo with repo='<Name>' (creates a local repo "
+            f"at repos/local/<Name>/, mirrored to artifacts).{have}")
+
+
 @tool(prefix='git_')
 async def _tool_git_tools(ctx: ToolContext, tool_name: str, tool_args: dict[str, Any]) -> Any:
     effective_project = ctx.effective_project
+    local_name, err = _local_target(effective_project, tool_args)
+    if err:
+        return f"{tool_name}: {err}"
+    if local_name:
+        return await _local_git_tool(ctx, tool_name, tool_args, local_name)
     # Only ever the bound repo's checkout. Falling back to the workspace
     # root used to `git init` it, and git_commit / git_push_pr then added
     # and pushed the whole workspace (2026-10-22 review).
@@ -164,8 +206,100 @@ async def _tool_git_tools(ctx: ToolContext, tool_name: str, tool_args: dict[str,
     if cwd is None and tool_name in NEEDS_CHECKOUT:
         return (f"{tool_name}: there is no local checkout of this project's repo yet. "
                 "Run git_sync_repo first (it clones the bound GitHub repo into "
-                "repos/<owner>__<repo>/); git tools only work inside that checkout.")
+                "repos/<owner>__<repo>/, or with repo='<Name>' opens a local repo); git tools only work "
+                "inside a checkout.")
+    return await _git_tool_in(ctx, tool_name, tool_args, cwd)
 
+
+async def _local_git_tool(ctx: ToolContext, tool_name: str, tool_args: dict[str, Any], name: str) -> Any:
+    """git_* on a local repo (repos/local/<name>/)."""
+    from integrations import local_repos as _lr
+    project = ctx.effective_project
+    try:
+        if tool_name == "git_sync_repo":
+            d, created = await _lr.ensure(project, name)
+            notes = []
+            linked = await _lr.link(d)
+            if linked and linked.get("connection_id"):
+                from api.connections import get_token
+                token = get_token(linked["connection_id"])
+                code, out, err = await _ws._run_git_cmd(
+                    ["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"], d, env=_ws._git_auth_env(token))
+                notes.append(f"Linked to GitHub {linked['owner']}/{linked['repo']}"
+                             + ("" if code == 0 else f" (fetch failed: {(err or out)[:200]})") + ".")
+            branch = (tool_args.get("branch") or "").strip()
+            if branch:
+                if (bad := _bad_branch(branch)):
+                    return f"git_sync_repo: {bad}"
+                code, _, _ = await _ws._run_git_cmd(["checkout", branch], d)
+                if code != 0:
+                    code, out, err = await _ws._run_git_cmd(["checkout", "-b", branch], d)
+                    if code != 0:
+                        return f"git_sync_repo: could not check out '{branch}': {err or out}"
+            i = await _lr.info(project, name)
+            rel = i["path"]
+            return (f"{'Created' if created else 'Opened'} local repo {name} at workspace path '{rel}'.\n"
+                    f"Branch: {i['branch']}\nHEAD: {i['head']['sha']} {i['head']['subject']}\n"
+                    f"Write files with write_file('{rel}<path>') - at the repo root, not inside another "
+                    f"'{name}/' folder. Pass repo='{name}' to run_command and the git_* tools. Each git_commit "
+                    f"is mirrored to artifacts under {i['artifact_folder']}." + (" " + " ".join(notes) if notes else ""))
+        d = _lr.repo_dir(project, name)
+        if not (d / ".git").is_dir():
+            return (f"{tool_name}: no local repo named {name!r} yet. Run git_sync_repo with repo='{name}' "
+                    "first (it creates it).")
+        if tool_name == "git_push_pr":
+            return await _local_push_pr(ctx, tool_args, name, d)
+        result = await _git_tool_in(ctx, tool_name, tool_args, d)
+        if tool_name in ("git_commit", "git_merge") and isinstance(result, str) and (
+                result.startswith("Committed successfully") or result.startswith("Merged")):
+            try:
+                stats = await _lr.sync_to_artifacts(project, name, edited_by=ctx.session_id or "agent")
+                result += "\nMirrored to " + _lr.mirror_summary(stats) + "."
+            except Exception as e:
+                result += f"\n(Artifact mirror failed: {e})"
+        return result
+    except _lr.LocalRepoError as e:
+        return f"{tool_name}: {e}"
+
+
+async def _local_push_pr(ctx: ToolContext, tool_args: dict[str, Any], name: str, d) -> str:
+    from integrations import local_repos as _lr
+    linked = await _lr.link(d)
+    stats = await _lr.sync_to_artifacts(ctx.effective_project, name, edited_by=ctx.session_id or "agent")
+    if not linked:
+        return (f"Local repo {name} is not linked to GitHub, so there is nothing to push to. The commits are "
+                f"saved in Pantheon and mirrored to {_lr.mirror_summary(stats)}. If you worked on a branch, "
+                "git_merge it into main. The user can publish the repo to GitHub from the chat's Repository tab.")
+    from api.connections import get_token, mark_used
+    from integrations.github import GitHubClient
+    token = get_token(linked["connection_id"]) if linked.get("connection_id") else None
+    if not token:
+        return (f"Local repo {name} is linked to {linked['owner']}/{linked['repo']}, but that GitHub connection "
+                "has no stored token. Re-add it on the Connections page (GitHub tab).")
+    code, branch, err = await _ws._run_git_cmd(["branch", "--show-current"], d)
+    branch = branch.strip()
+    base = tool_args.get("base") or linked["default_branch"] or "main"
+    if code != 0 or not branch:
+        return f"Error getting current branch: {err or branch}"
+    if branch == base:
+        return (f"git_push_pr: you are on {base}, the PR's base. Create a branch with git_create_branch "
+                f"(repo='{name}'), commit there, then git_push_pr.")
+    url = _lr.remote_url(linked["owner"], linked["repo"])
+    code, out, err = await _ws._run_git_cmd(["push", "-u", url, branch], d, env=_ws._git_auth_env(token))
+    if code != 0:
+        return f"Error pushing {branch}: {(err or out).replace(token, '********')}"
+    try:
+        pr = await GitHubClient(token).create_pr(linked["owner"], linked["repo"], title=tool_args["title"],
+                                                 head=branch, base=base, body=tool_args.get("body") or "")
+    except Exception as e:
+        return f"Branch {branch} pushed, but creating the pull request failed: {e}"
+    mark_used(linked["connection_id"])
+    return (f"Successfully pushed branch {branch} and created PR #{pr.get('number')} in "
+            f"{linked['owner']}/{linked['repo']}: {pr.get('html_url')}")
+
+
+async def _git_tool_in(ctx: ToolContext, tool_name: str, tool_args: dict[str, Any], cwd) -> Any:
+    effective_project = ctx.effective_project
     if tool_name == "git_sync_repo":
         import shutil
         from api.connections import get_project_repo_for_tools, get_token
@@ -173,7 +307,7 @@ async def _tool_git_tools(ctx: ToolContext, tool_name: str, tool_args: dict[str,
         if not spec:
             return (f"No repo bound to project {effective_project}. Bind one "
                     f"on the Connections page (GitHub tab: add a token), then "
-                    f"pick a repo in the chat's Repository tab.")
+                    f"pick a repo in the chat's Repository tab." + _local_hint(effective_project))
         token = get_token(spec["connection_id"])  # None is fine for public repos
         owner, repo = spec["owner"], spec["repo"]
         branch = tool_args.get("branch") or spec["default_branch"] or "main"

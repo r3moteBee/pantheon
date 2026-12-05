@@ -138,6 +138,17 @@ export const projectRepoApi = {
   unbind: (projectId) => api.delete(`/api/projects/${projectId}/repo`),
 }
 
+export const localReposApi = {
+  list: (projectId) => api.get(`/api/projects/${projectId}/local-repos`),
+  create: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos`, { name }),
+  log: (projectId, name, limit = 20) =>
+    api.get(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/log`, { params: { limit } }),
+  sync: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/sync`),
+  publish: (projectId, name, body) =>
+    api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/publish`, body),
+  unlink: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/unlink`),
+}
+
 export const projectSettingsApi = {
   get: (projectId) => api.get(`/api/projects/${projectId}/settings`),
   update: (projectId, body) => api.put(`/api/projects/${projectId}/settings`, body),

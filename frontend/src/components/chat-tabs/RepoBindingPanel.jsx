@@ -4,6 +4,7 @@ import {
 } from 'lucide-react'
 import { connectionsApi, projectRepoApi } from '../../api/client'
 import Time from '../Time'
+import LocalReposSection from './LocalReposSection'
 import { primaryButton, secondaryButton } from '../PageHeader'
 
 /**
@@ -124,12 +125,15 @@ export default function RepoBindingPanel({ projectId }) {
         </div>
       ) : (
         <div className="p-4 rounded-md border border-gray-700 bg-gray-900 mb-6 text-sm text-gray-300">
-          No repo bound. Pick a GitHub account below, browse its repos, and bind one.
+          No GitHub repo bound. Code can still be kept in Pantheon as a local repository (below). To bind a
+          GitHub repo, pick an account under GitHub accounts and browse its repos.
         </div>
       )}
 
+      <LocalReposSection projectId={projectId} />
+
       {/* Connections list */}
-      <h3 className="text-sm font-semibold text-gray-300 mb-2">Connected accounts</h3>
+      <h3 className="text-sm font-semibold text-gray-300 mb-2 flex items-center gap-2"><Github className="w-4 h-4" /> GitHub accounts</h3>
       {connections.length === 0 && (
         <div className="text-xs text-gray-400">
           No GitHub accounts connected.{' '}

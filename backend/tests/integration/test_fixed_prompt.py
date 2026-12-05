@@ -78,3 +78,10 @@ def test_failed_binding_lookup_keeps_the_repo_tools():
     from agent.tools import repo_bound
     with patch("api.connections.get_project_repo_for_tools", side_effect=RuntimeError("db locked")):
         assert repo_bound("p")
+
+
+@pytest.mark.asyncio
+async def test_local_repos_offer_git_tools_without_github():
+    # Code kept in Pantheon (integrations/local_repos) uses the git_* tools; `github` still needs a binding.
+    with patch("agent.core.has_local_repos", return_value=True):
+        assert await _offered(bound=False) == ["web_search", "git_status", "create_task"]

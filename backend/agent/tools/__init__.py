@@ -71,6 +71,7 @@ def bot_refusal(tool_name: str, tool_args: dict[str, Any] | None, channel: str |
 
 # Tools that act on the project's bound GitHub repo. A project without one isn't shown them (~1.3K prompt
 # tokens per model call); see repo_bound(). Hiding never grants anything: the tools refuse unbound projects.
+# Exception: a project with local repos (has_local_repos) or a local coding task gets the git_* tools.
 REPO_TOOLS = frozenset({
     "github", "git_sync_repo", "git_status", "git_create_branch", "git_merge", "git_commit", "git_push_pr",
 })
@@ -85,6 +86,17 @@ def repo_bound(project_id: str | None) -> bool:
     except Exception:
         logger.debug("repo binding lookup failed for %s", project_id, exc_info=True)
         return True
+
+
+def has_local_repos(project_id: str | None) -> bool:
+    """Whether the project keeps code in local repos (integrations/local_repos), which the git_* tools
+    work on without a GitHub binding. Never raises."""
+    try:
+        from integrations.local_repos import names
+        return bool(names(project_id or "default"))
+    except Exception:
+        logger.debug("local repo lookup failed for %s", project_id, exc_info=True)
+        return False
 
 
 # The order the model sees the tools in (kept stable across refactors).

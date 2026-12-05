@@ -15,19 +15,19 @@
 | `consolidate_memory` | Summarise this session and store its facts and relations in memory. | — | memory |
 | `create_graph_node` | Add a node (concept, person, project, event, fact) to the graph. | `node_type`, `label`, `metadata`? | memory |
 | `create_skill` | Create a reusable skill the user runs with /name - not a scheduled task. | `name`, `description`, `triggers`?, `tags`?, `instructions` | skills |
-| `create_task` | Schedule background work: for later ('in 15 minutes', 'tomorrow at 9', 'next week'), on a schedule ('every morning'), or too big for one reply. | `name`, `description`, `schedule`, `timeout_seconds`?, `max_iterations`?, `skill_name`?, `plan`, `skip_review`?, `job_type`?, `coding_context`?, `branch_name`?, `base_branch`?, `items`?, `item_question`?, `lookups_per_item`?, `max_turns`?, `execute_instruction`?, `review_instruction`?, `branch_strategy`? | tasks |
+| `create_task` | Schedule background work: for later ('in 15 minutes', 'tomorrow at 9', 'next week'), on a schedule ('every morning'), or too big for one reply. | `name`, `description`, `schedule`, `timeout_seconds`?, `max_iterations`?, `skill_name`?, `plan`, `skip_review`?, `job_type`?, `coding_context`?, `repo_name`?, `branch_name`?, `base_branch`?, `items`?, `item_question`?, `lookups_per_item`?, `max_turns`?, `execute_instruction`?, `review_instruction`?, `branch_strategy`? | tasks |
 | `delete_artifact` | Delete an artifact by id or path; it goes to the trash (restorable from the Artifacts page). | `id`?, `path`? | artifacts |
 | `download_file` | Download a file from a URL into the workspace. | `url`, `path`, `filename`? | files |
 | `extract_topics` | Preview topic extraction for an artifact or raw text without saving anything. | `artifact_id`?, `text`?, `strategy`?, `max_topics`? | sources |
 | `generate_image` | Generate or edit an image; it is saved as an artifact and shown in the chat (no show_file needed). | `prompt`, `source_image`?, `size`?, `n`?, `quality`?, `path`?, `name`? | images |
 | `get_job_status` | Status of a background job, by job id or the 8-char schedule id from create_task (latest run). | `job_id` | tasks |
 | `get_self_documentation` | How Pantheon works and how this instance is set up: memory, artifacts vs workspace, uploads, tasks/approval/jobs, limits, models and routing, the tools available in this context, connections, skills, version. | — | skills |
-| `git_commit` *(host exec)* | Stage and commit on the current branch of the local checkout; refuses unresolved conflict markers. | `message`, `files`? | git |
-| `git_create_branch` *(host exec)* | Create or switch to a local branch. | `branch_name` | git |
-| `git_merge` *(host exec)* | Merge a branch into the current branch of the local checkout - the only correct way to merge. | `branch`?, `message`?, `abort`? | git |
-| `git_push_pr` *(host exec)* | Push the current branch and open a pull request. | `title`, `body`?, `base`? | git |
-| `git_status` *(host exec)* | git status of the local checkout. | — | git |
-| `git_sync_repo` *(host exec)* | Clone or update the project's bound repo locally and return the checkout path. | `branch`?, `fresh`? | git |
+| `git_commit` *(host exec)* | Stage and commit on the current branch; refuses unresolved conflict markers. | `repo`?, `message`, `files`? | git |
+| `git_create_branch` *(host exec)* | Create or switch to a local branch. | `repo`?, `branch_name` | git |
+| `git_merge` *(host exec)* | Merge a branch into the current branch - the only correct way to merge. | `repo`?, `branch`?, `message`?, `abort`? | git |
+| `git_push_pr` *(host exec)* | Push the current branch and open a pull request. | `repo`?, `title`, `body`?, `base`? | git |
+| `git_status` *(host exec)* | git status of the local checkout. | `repo`? | git |
+| `git_sync_repo` *(host exec)* | Clone/update the bound GitHub repo, or open/create local repo `repo` (repos/local/<repo>/). | `repo`?, `branch`?, `fresh`? | git |
 | `github` | GitHub API on the project's bound repo. | `action`, `path`?, `folder`?, `ref`?, `name_prefix`?, `state`?, `head`?, `base`?, `new_branch`?, `base_branch`?, `branch`?, `message`?, `files`?, `title`?, `body`?, `draft`?, `pr_number`?, `merge_method`? | github |
 | `index` | Index content so recall finds it. | `target`, `id`?, `path_prefix`?, `path`?, `force`? | memory |
 | `ingest_source` | Ingest one item through a source adapter: fetched server-side, topics extracted, saved as an artifact (re-ingest updates it), indexed and linked in the graph. | `source_type`, `identifier`, `extras`? | sources |
@@ -44,7 +44,7 @@
 | `remember` | Store something in memory - call it whenever the user says 'remember', 'note' or 'keep in mind': 'episodic' for a dated note, 'semantic' for a fact to find by meaning, 'graph' to extract entities and relations. | `content`, `tier`, `metadata`? | memory |
 | `rerun_job` | Re-run a finished job with the same payload; the original stays as history. | `job_id` | tasks |
 | `run_build` | Build and test a folder of this project's artifacts in a clean, throwaway container with no network, and get back PASSED/FAILED, the compiler and test output, and (when it passes) a link to download the folder as a zip. | `path`, `toolchain`, `command`?, `workdir`?, `timeout_seconds`? | build |
-| `run_command` *(host exec)* | Run a bash command in the project's repo checkout (git_sync_repo) or workspace: installs, tests, linters, builds. | `command`, `workdir`?, `timeout_seconds`? | code |
+| `run_command` *(host exec)* | Run a bash command in the project's repo checkout (git_sync_repo) or workspace: installs, tests, linters, builds. | `command`, `workdir`?, `repo`?, `timeout_seconds`? | code |
 | `save_last_response` | Save your previous reply (or recent messages) as an artifact - for 'save this'. | `path`, `history_count`?, `mode`?, `custom_prompt`?, `title`?, `tags`?, `prepend_header`? | artifacts |
 | `save_to_artifact` | Save content to the project's artifact store - the only save that list_artifacts, read_artifact and recall can see (MCP save/upload tools are not equivalents). | `path`, `content`, `content_type`?, `overwrite`?, `title`?, `tags`? | artifacts |
 | `send_telegram` | Send the user a Telegram message (only works when Telegram is set up in Settings -> Channels). | `message` | tasks |

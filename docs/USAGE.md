@@ -141,6 +141,17 @@ Files that already ended up in the workspace can be copied over: on the Artifact
 
 ### Pushing artifacts to GitHub
 
+### Local repositories
+
+Code doesn't need GitHub. A **local repository** is a git repo kept in Pantheon, one per coding project, at `repos/local/<name>/` in the project workspace. Coding tasks use one when the project has no GitHub repo bound (named after the task, e.g. `maze-game-development`), or when you name it (*"build it in a local repo called MazeGame"*). The agent can also create one in chat with `git_sync_repo(repo="MazeGame")`. The git tools and `run_command` work in it like in a GitHub checkout: branches, commits, merges and tests.
+
+- **Every commit becomes files in Artifacts** under `MazeGame/`. Each changed file gets a new version, and files deleted in the repo are removed. So the code can be opened, downloaded as a zip, built with `run_build` and pushed like any artifact folder. Changes the agent hasn't committed aren't mirrored, and when a coding task ends its leftover changes are committed for it.
+- **Chat → Repository tab → Local repositories** lists them, with the branch, the last commit and the number of files. **Files** opens the folder in Artifacts, **History** shows the commits, **Sync to Artifacts** copies the latest commit again, and **New local repo** creates an empty one.
+- **Publish to GitHub** (same tab) pushes the whole history to a repository on one of your GitHub connections, or to a new one it creates. An empty repository gets it on its default branch. A repository that already has commits gets a `pantheon/<name>-<time>` branch and a pull request; if its history is unrelated, it is merged in first, and the publish stops if that merge conflicts. Files that look like credentials need confirming. After publishing, the local repo is linked: coding tasks on it work on a branch and open pull requests there. **Unlink GitHub** removes the link and keeps both repos. Only you can publish; the agent can't.
+- Project exports carry the code as artifacts, but not the git history (see Limits).
+
+### Pushing artifacts to GitHub
+
 A folder of artifacts (or a set of selected files) can be committed to a GitHub repository in one go. It needs a GitHub connection: a personal access token with write access to the repo, added under Connections → GitHub. To create repositories from Pantheon, the token also needs the `repo` scope (classic) or Administration write (fine-grained).
 
 - **From the Artifacts page.** Select a folder and press the GitHub button next to the download button, or select files and choose **Push to GitHub**. Pick the project's repo, another repo on the connection, or **Create a new repository** (private by default, with a README so it has a first commit). By default the files go to a new branch (`pantheon/<folder>-<date>`) and a pull request is opened. **Push straight to `main`** commits to the default branch instead, with no pull request. **Folder in the repository** puts the files under a subfolder. **Delete files in that repository folder that aren't in this push** makes the repo folder match exactly; it needs a subfolder, so it never touches the rest of the repo.
@@ -211,7 +222,7 @@ Kinds of task:
 - **Autonomous task** (default): the agent works through the plan once per run, optionally with a skill (`/daily-digest` …). Multi-part work keeps a task ledger artifact so a re-run resumes instead of starting over.
 - **Research batch:** a list researched one item at a time, with a sourced note per item and a summary (see "Big research requests" in §6).
 - **Iteration loop:** repeated execute/review turns until the reviewer says it's done or `max_turns` is reached.
-- **Coding task:** a coding agent works on the project's bound GitHub repo on a new branch and opens a pull request. It runs commands on the host, so it starts immediately, without a proposal, and only from the web chat.
+- **Coding task:** a coding agent works on the project's bound GitHub repo on a new branch and opens a pull request, or, when no repo is bound or you name one, in a **local repository** kept in Pantheon (see below). It runs commands on the host, so it starts immediately, without a proposal, and only from the web chat.
 - **Autoresearch:** `/autoresearch` mutates one workspace file against a benchmark command and keeps only improvements (web chat only).
 
 A finished task posts its result into the conversation it came from. Background tasks can't run host commands (`run_command`, `code_execute`, `git_*`) unless `AGENT_HOST_EXEC=always`. In a messaging bot, `/task <description>` is you giving the order directly: it runs right away, without a plan.
@@ -292,7 +303,7 @@ If you place a PDF named `HBM3_Specification.pdf` into your workspace folder (`~
 - **Keep `soul.md` short and specific.** Long, generic personalities bleed into analytical answers. Set *Persona strength* to minimal (Chat options in the chat header, or Project Settings) for research projects.
 - **Watch the cost of long context.** Automatic recall adds up to about 4,000 tokens of memories per turn. If they crowd out current work, set the project's context focus to *focused* or turn memory recall off for that project (Project Settings).
 - **Behind a reverse proxy.** Pantheon accepts browser requests only from its own origin (scheme, host **and port**) or one listed in `CORS_ORIGINS`. If the proxy drops the port from `Host` (nginx `$host`) or serves Pantheon on another port than it listens on, put the address you open in the browser in `CORS_ORIGINS` (e.g. `https://pantheon.example.com:8443`). Set `TRUSTED_PROXIES` to the proxy's address if you want its `X-Forwarded-*` headers used (login throttle per real client IP). MCP OAuth sends the browser back to the address you started the flow from; set `PUBLIC_BASE_URL` to force one. When Pantheon is reachable at a public HTTPS address, it also publishes an OAuth *client ID metadata document* there and uses that URL as its client id with authorization servers that support it (no per-server registration); otherwise it registers dynamically, and for servers that do neither you can register Pantheon by hand and paste the client id (and secret) into the connection's OAuth settings - the redirect URI to register is shown there.
-- **Project exports carry no `.git` folders**, and an import doesn't restore repo checkouts (`workspace/repos/`); ask the agent to sync the repo again.
+- **Project exports carry no `.git` folders**, and an import doesn't restore repo checkouts (`workspace/repos/`); ask the agent to sync the repo again. Local repositories come back only as their artifact folders, without git history.
 - **Back up `~/pantheon/data/`** — it contains all your memory, projects, and workspace files.
 
 ## 11. Uninstall / reinstall
