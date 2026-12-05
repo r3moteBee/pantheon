@@ -493,7 +493,7 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
                     project_id: projectId,
                     project_name: (allProjects.find((p) => p.id === projectId) || {}).name || projectId,
                     // A new repo has no files yet; show its folder anyway.
-                    folders: [...new Set([...folders, ...repoFolders])],
+                    folders: [...new Set([...folders, ...repoFolders])].sort(),
                   }]
             }
             selected={{ project_id: projectId, folder: filterFolder }}
