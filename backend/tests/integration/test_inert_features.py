@@ -133,8 +133,10 @@ def test_stray_notes_are_moved(data_dir, monkeypatch, tmp_path):
 
 def test_repo_protocol_follows_host_exec(vault):
     from agent import prompts
-    spec = {"owner": "o", "repo": "r", "default_branch": "main"}
-    with patch("api.connections.get_project_repo_for_tools", return_value=spec):
+    spec = {"owner": "o", "repo": "r", "default_branch": "main", "local_repo": "r"}
+    with patch("api.connections.get_project_repo_for_tools", return_value=spec), \
+         patch("integrations.local_repos.names", return_value=["r"]), \
+         patch("integrations.local_repos.linked_repos", return_value=[("r", spec)]):
         with_exec = prompts.build_system_prompt(project_id="p", host_exec=True)
         without = prompts.build_system_prompt(project_id="p", host_exec=False)
     assert "git_sync_repo" in with_exec and "run_command" in with_exec

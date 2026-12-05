@@ -90,8 +90,8 @@ function GitHubAccountsTab() {
     if (!token.trim()) return
     setAdding(true); setError(null)
     try {
-      // System-wide GitHub connection — no repo binding here. Repo selection
-      // happens per-project on the chat Repository tab.
+      // System-wide GitHub connection. Repos are connected or published per
+      // project as repo folders on the Artifacts page.
       await connectionsApi.create({ token: token.trim() })
       setShowAdd(false); setToken('')
       await refresh()
@@ -109,8 +109,8 @@ function GitHubAccountsTab() {
   return (
     <ConnectionsFrame
       title="GitHub accounts"
-      description={<>System-wide PATs. Bind a specific repo to a project on its
-        <span className="text-gray-300"> Workspace → Repository </span>tab.</>}
+      description={<>System-wide PATs. Use a repo in a project from its
+        <span className="text-gray-300"> Artifacts </span>tab: Repo → Connect GitHub repo, or publish a repo folder.</>}
       actions={<>
         <button onClick={refresh} className="text-xs text-gray-400 hover:text-gray-200 flex items-center gap-1 whitespace-nowrap">
           <RefreshCw className="w-3 h-3" aria-hidden="true" /> Refresh

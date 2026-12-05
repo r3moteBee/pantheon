@@ -9,7 +9,7 @@ Projects are Pantheon's unit of isolation. Each project has its own:
 - Artifacts (saved documents, code, sources and uploads; see §5)
 - Workspace (scratch files on disk for commands and the repo checkout)
 - Memory (episodic, semantic, graph and archival notes — none of it leaks between projects)
-- Conversations, background tasks and a bound GitHub repo
+- Conversations, background tasks and repo folders (code with a git history, optionally on GitHub)
 - Personality (soul.md — how the agent speaks and thinks in that context), or the global one
 
 MCP servers, LLM routes, skills and About you are global: every project sees the same ones (skills can be disabled per project).
@@ -20,7 +20,7 @@ Switch projects from the sidebar in the web UI, or via `/project <name>` in a me
 
 **Export / import:** a project's export (Projects page, download icon) can include its metadata, memory (conversations, notes, semantic memory, graph), files (workspace, personality, notes), artifacts (with every version and their stored files) and scheduled tasks. Preview shows the counts before you download. Importing an export next to the project it came from makes a full copy with its own ids.
 
-**Deleting a project** removes everything in it: conversations and messages, memory notes, semantic memory and search vectors, graph, artifacts (and their stored files, unless another project uses the same file), workspace files, background jobs and scheduled tasks, project settings, the repo binding and chat-channel mappings to it. The dialog lists what will be deleted with counts, offers to download an export first, and only deletes after you tick "I understand…". A project with a task still running can't be deleted until the task is cancelled. The default project can't be deleted.
+**Deleting a project** removes everything in it: conversations and messages, memory notes, semantic memory and search vectors, graph, artifacts (and their stored files, unless another project uses the same file), workspace files, background jobs and scheduled tasks, project settings and chat-channel mappings to it. The dialog lists what will be deleted with counts, offers to download an export first, and only deletes after you tick "I understand…". A project with a task still running can't be deleted until the task is cancelled. The default project can't be deleted.
 
 ### Example Project Setup
 * **Project 1: `semiconductor-research`**: Dedicated to market research on chip manufacturing. Contains spec sheets, company filings, and news articles.
@@ -93,7 +93,7 @@ How automatic recall behaves:
 Two places hold files, and they are not interchangeable:
 
 - **Artifacts** (the Workspace's Artifacts tab; its scope toggle shows every project) are what you keep: versioned, searchable by recall, previewable, downloadable as a zip, buildable with `run_build` and pushable to GitHub. Saved answers, ingested sources, generated images, code and documents the agent writes for you, files you upload on the Artifacts page and chat attachments all land here. Text artifacts are indexed for recall automatically; uploaded images get a background vision/OCR pass. Binary uploads such as PDFs are stored but not indexed by themselves (ingest a PDF with `ingest_source`, or index it from the workspace).
-- **The workspace** is scratch space on disk (`data/workspace` for the default project, `data/projects/<id>/workspace` for others): where `run_command` and `code_execute` run, where the bound repo is checked out, where `download_file` and bot `/note` captures land. It isn't indexed unless you ask the agent to *"index the workspace"*, and you can't download, build or push it from the UI.
+- **The workspace** is scratch space on disk (`data/workspace` for the default project, `data/projects/<id>/workspace` for others): where `run_command` and `code_execute` run, where repo folders keep their git repositories (`repos/local/`), where `download_file` and bot `/note` captures land. It isn't indexed unless you ask the agent to *"index the workspace"*, and you can't download, build or push it from the UI.
 
 If something you want ended up in the workspace, copy it over (Artifacts page → workspace button → **Copy to Artifacts**, below).
 
@@ -141,21 +141,28 @@ Files that already ended up in the workspace can be copied over: on the Artifact
 
 ### Pushing artifacts to GitHub
 
-### Local repositories
+### Repo folders
 
-Code doesn't need GitHub. A **local repository** is a git repo kept in Pantheon, one per coding project, at `repos/local/<name>/` in the project workspace. Coding tasks use one when the project has no GitHub repo bound (named after the task, e.g. `maze-game-development`), or when you name it (*"build it in a local repo called MazeGame"*). The agent can also create one in chat with `git_sync_repo(repo="MazeGame")`. The git tools and `run_command` work in it like in a GitHub checkout: branches, commits, merges and tests.
+Code is kept in **repo folders**: an artifact folder that is also a git repository, one per coding project (stored at `repos/local/<name>/` in the project workspace). In the Artifacts folder list they have a branch icon instead of a folder. They are made by:
 
-- **Every commit becomes files in Artifacts** under `MazeGame/`. Each changed file gets a new version, and files deleted in the repo are removed. So the code can be opened, downloaded as a zip, built with `run_build` and pushed like any artifact folder. Changes the agent hasn't committed aren't mirrored, and when a coding task ends its leftover changes are committed for it.
-- **Chat → Repository tab → Local repositories** lists them, with the branch, the last commit and the number of files. **Files** opens the folder in Artifacts, **History** shows the commits, **Sync to Artifacts** copies the latest commit again, and **New local repo** creates an empty one.
-- **Publish to GitHub** (same tab) pushes the whole history to a repository on one of your GitHub connections, or to a new one it creates. An empty repository gets it on its default branch. A repository that already has commits gets a `pantheon/<name>-<time>` branch and a pull request; if its history is unrelated, it is merged in first, and the publish stops if that merge conflicts. Files that look like credentials need confirming. After publishing, the local repo is linked: coding tasks on it work on a branch and open pull requests there. **Unlink GitHub** removes the link and keeps both repos. Only you can publish; the agent can't.
+- **The agent.** Coding tasks work in the repo folder you name (*"build it in a repo called MazeGame"*), else the project's GitHub-linked one, else its only one, else a new one named after the task (e.g. `maze-game-development`). In chat, the agent creates one with `git_sync_repo(repo="MazeGame")`. The git tools and `run_command` work in it: branches, commits, merges and tests.
+- **You, on the Artifacts page, with the Repo button:** **New repo** (empty), **Make <folder> a repo** (a top-level folder whose files become the first commit), or **Connect GitHub repo**, which copies a repository from one of your GitHub connections, with its history, into a new repo folder linked to it.
+
+How they work:
+
+- **Every commit shows up as files in the folder.** Each changed file gets a new version, and files deleted in the repo are removed. So the code can be opened, downloaded as a zip, built with `run_build` and pushed like any folder. Changes the agent hasn't committed aren't shown, and when a coding task ends its leftover changes are committed for it.
+- **Selecting a repo folder shows its repo bar** above the files: the branch, the last commit, **History** (the commits) and **Re-sync** (copy the latest commit again). The right side shows its GitHub remote.
+- **Publish to GitHub** (an unlinked repo folder's bar, or the GitHub button) pushes the whole history to a repository on one of your GitHub connections, or to a new one it creates. An empty repository gets it on its default branch. A repository that already has commits gets a `pantheon/<name>-<time>` branch and a pull request; if its history is unrelated, it is merged in first, and the publish stops if that merge conflicts. Files that look like credentials need confirming.
+- **A linked repo folder** (published or connected) shows `owner/repo` with **Pull** (bring in commits made on GitHub; fast-forward only, so local commits that aren't on GitHub are kept) and **Unlink** (removes the link and keeps both repos). The agent fetches it with `git_sync_repo`, coding tasks work on a branch and open pull requests there, and with one linked repo folder in the project the `github` tool reads that repository. Only you can publish or connect; the agent can't.
+- Projects that had a GitHub repo bound in older versions (the Repository tab) got it as a linked repo folder named after the repository, automatically.
 - Project exports carry the code as artifacts, but not the git history (see Limits).
 
 ### Pushing artifacts to GitHub
 
 A folder of artifacts (or a set of selected files) can be committed to a GitHub repository in one go. It needs a GitHub connection: a personal access token with write access to the repo, added under Connections → GitHub. To create repositories from Pantheon, the token also needs the `repo` scope (classic) or Administration write (fine-grained).
 
-- **From the Artifacts page.** Select a folder and press the GitHub button next to the download button, or select files and choose **Push to GitHub**. Pick the project's repo, another repo on the connection, or **Create a new repository** (private by default, with a README so it has a first commit). By default the files go to a new branch (`pantheon/<folder>-<date>`) and a pull request is opened. **Push straight to `main`** commits to the default branch instead, with no pull request. **Folder in the repository** puts the files under a subfolder. **Delete files in that repository folder that aren't in this push** makes the repo folder match exactly; it needs a subfolder, so it never touches the rest of the repo.
-- **From chat.** *"Push the SpiderKit folder to GitHub"* runs `github(action="push_artifacts", folder="SpiderKit/")` on the project's bound repo. The agent always pushes to a new branch and opens a pull request. It never pushes to the default branch or deletes files, and it only does this in a chat you are driving, never in a background task.
+- **From the Artifacts page.** Select a folder and press the GitHub button next to the download button (on a plain folder it asks whether to make the folder a repo and publish it, or push the files once), or select files and choose **Push to GitHub**. Pick a repo on the connection, or **Create a new repository** (private by default, with a README so it has a first commit). By default the files go to a new branch (`pantheon/<folder>-<date>`) and a pull request is opened. **Push straight to `main`** commits to the default branch instead, with no pull request. **Folder in the repository** puts the files under a subfolder. **Delete files in that repository folder that aren't in this push** makes the repo folder match exactly; it needs a subfolder, so it never touches the rest of the repo.
+- **From chat.** *"Push the SpiderKit folder to GitHub"* runs `github(action="push_artifacts", folder="SpiderKit/")` on the project's GitHub-linked repo folder's repository. The agent always pushes to a new branch and opens a pull request. It never pushes to the default branch or deletes files, and it only does this in a chat you are driving, never in a background task.
 
 Each push is one commit made through GitHub's API (no clone). Files that already match the branch aren't uploaded again, and pushing the same folder twice reuses the open pull request. Pantheon remembers what was pushed where, and the dialog shows how many files changed since the last push. Files that look like credentials (`.env`, private keys, `id_rsa`, tokens in the text) need an extra confirmation on the Artifacts page, and the agent refuses to push them. Limits per push: 1,000 files, 50 MB.
 
@@ -222,7 +229,7 @@ Kinds of task:
 - **Autonomous task** (default): the agent works through the plan once per run, optionally with a skill (`/daily-digest` …). Multi-part work keeps a task ledger artifact so a re-run resumes instead of starting over.
 - **Research batch:** a list researched one item at a time, with a sourced note per item and a summary (see "Big research requests" in §6).
 - **Iteration loop:** repeated execute/review turns until the reviewer says it's done or `max_turns` is reached.
-- **Coding task:** a coding agent works on the project's bound GitHub repo on a new branch and opens a pull request, or, when no repo is bound or you name one, in a **local repository** kept in Pantheon (see below). It runs commands on the host, so it starts immediately, without a proposal, and only from the web chat.
+- **Coding task:** a coding agent writes code in a **repo folder** (see Repo folders) and, when it is linked to GitHub, works on a new branch and opens a pull request. It runs commands on the host, so it starts immediately, without a proposal, and only from the web chat.
 - **Autoresearch:** `/autoresearch` mutates one workspace file against a benchmark command and keeps only improvements (web chat only).
 
 A finished task posts its result into the conversation it came from. Background tasks can't run host commands (`run_command`, `code_execute`, `git_*`) unless `AGENT_HOST_EXEC=always`. In a messaging bot, `/task <description>` is you giving the order directly: it runs right away, without a plan.

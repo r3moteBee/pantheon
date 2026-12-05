@@ -73,8 +73,8 @@ SCHEMAS: list[dict[str, Any]] = [
                             "autonomous_task: run the plan once. research_batch: research a list of items (more "
                             "than ~5), a sourced note per item, then a summary; needs items and item_question. "
                             "iteration_loop: execute/review turns ('loop', 'iterate N times'), each saved as "
-                            "iteration/<job id, 8 chars>/turn-01.md... coding_task: a coding agent edits the "
-                            "bound repo (PR) or local repo repo_name - only for writing code; web chat only, starts at once."
+                            "iteration/<job id, 8 chars>/turn-01.md... coding_task: a coding agent edits a "
+                            "repo folder (PR if linked to GitHub) - only for writing code; web chat only, starts at once."
                         )
                     },
                     "coding_context": {
@@ -83,7 +83,7 @@ SCHEMAS: list[dict[str, Any]] = [
                     },
                     "repo_name": {
                         "type": "string",
-                        "description": "coding_task: local repo name."
+                        "description": "coding_task: repo folder name."
                     },
                     "branch_name": {
                         "type": "string",
@@ -211,8 +211,8 @@ SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "start_coding_task",
             "description": (
-                "Background coding agent that edits the bound GitHub repo and opens a PR, or works in a "
-                "local repo kept in Pantheon (repo_name; the default when no repo is bound). ONLY for "
+                "Background coding agent that works in a repo folder (repo_name; else the project's linked "
+                "or only one, else a new one) and opens a PR if it is linked to GitHub. ONLY for "
                 "authoring code (fix a bug, add a feature, refactor, open a PR) — never for ingest, "
                 "research, summarizing, indexing or running a skill; do those inline or with "
                 "create_task. First build coding_context with github_list_directory / "
@@ -239,11 +239,11 @@ SCHEMAS: list[dict[str, Any]] = [
                     },
                     "base_branch": {
                         "type": "string",
-                        "description": "Optional override for the base branch; defaults to bound repo's default."
+                        "description": "Optional override for the base branch; defaults to the repo's default."
                     },
                     "repo_name": {
                         "type": "string",
-                        "description": "Local repo to work in (created if new), e.g. 'MazeGame'."
+                        "description": "Repo folder to work in (created if new), e.g. 'MazeGame'."
                     }
                 },
                 "required": ["task_description"]

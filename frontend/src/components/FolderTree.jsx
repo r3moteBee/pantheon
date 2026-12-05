@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ChevronRight, ChevronDown, Folder, Box } from 'lucide-react'
+import { ChevronRight, ChevronDown, Folder, Box, GitBranch } from 'lucide-react'
 
 /**
  * Project-aware folder tree.
@@ -11,6 +11,7 @@ import { ChevronRight, ChevronDown, Folder, Box } from 'lucide-react'
  *  - onDrop?: ({ project_id, folder }, event) => void   // optional DnD target
  *  - collapsedKey: string                                // localStorage key
  *  - showProjects: 'always' | 'multi-only'              // hide project headers when only one
+ *  - repoFolders?: Set<string>                           // folder paths that are repos (git icon)
  */
 export default function FolderTree({
   nodes,
@@ -19,6 +20,7 @@ export default function FolderTree({
   onDrop,
   collapsedKey,
   showProjects = 'multi-only',
+  repoFolders = null,
 }) {
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -80,13 +82,15 @@ export default function FolderTree({
         onDragOver={handleDragOver({ project_id, folder: folderPath })}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop({ project_id, folder: folderPath })}
-        title={folderPath}
+        title={repoFolders?.has(folderPath) ? `${folderPath} (repo)` : folderPath}
         aria-current={isSelected ? 'true' : undefined}
         className={`w-full min-w-0 text-left text-xs px-2 py-1 rounded flex items-center gap-1 ${
           isSelected ? 'bg-brand-700 text-white' : hover ? 'bg-brand-700/40 text-white' : 'hover:bg-gray-900 text-gray-300'
         }`}
       >
-        <Folder className="w-3 h-3 shrink-0" aria-hidden="true" />
+        {repoFolders?.has(folderPath)
+          ? <GitBranch className={`w-3 h-3 shrink-0 ${isSelected ? '' : 'text-brand-400'}`} aria-label="repo" />
+          : <Folder className="w-3 h-3 shrink-0" aria-hidden="true" />}
         <span className="truncate min-w-0">{displayName}</span>
       </button>
     )

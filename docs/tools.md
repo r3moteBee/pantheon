@@ -27,8 +27,8 @@
 | `git_merge` *(host exec)* | Merge a branch into the current branch - the only correct way to merge. | `repo`?, `branch`?, `message`?, `abort`? | git |
 | `git_push_pr` *(host exec)* | Push the current branch and open a pull request. | `repo`?, `title`, `body`?, `base`? | git |
 | `git_status` *(host exec)* | git status of the local checkout. | `repo`? | git |
-| `git_sync_repo` *(host exec)* | Clone/update the bound GitHub repo, or open/create local repo `repo` (repos/local/<repo>/). | `repo`?, `branch`?, `fresh`? | git |
-| `github` | GitHub API on the project's bound repo. | `action`, `path`?, `folder`?, `ref`?, `name_prefix`?, `state`?, `head`?, `base`?, `new_branch`?, `base_branch`?, `branch`?, `message`?, `files`?, `title`?, `body`?, `draft`?, `pr_number`?, `merge_method`? | github |
+| `git_sync_repo` *(host exec)* | Open repo folder `repo` (repos/local/<repo>/), creating it if new; a GitHub-linked one is fetched. | `repo`?, `branch`?, `fresh`? | git |
+| `github` | GitHub API on the project's linked repo. | `action`, `path`?, `folder`?, `ref`?, `name_prefix`?, `state`?, `head`?, `base`?, `new_branch`?, `base_branch`?, `branch`?, `message`?, `files`?, `title`?, `body`?, `draft`?, `pr_number`?, `merge_method`? | github |
 | `index` | Index content so recall finds it. | `target`, `id`?, `path_prefix`?, `path`?, `force`? | memory |
 | `ingest_source` | Ingest one item through a source adapter: fetched server-side, topics extracted, saved as an artifact (re-ingest updates it), indexed and linked in the graph. | `source_type`, `identifier`, `extras`? | sources |
 | `link_concepts` | Add a relation between two graph nodes. | `node_a_label`, `node_b_label`, `relationship` | memory |

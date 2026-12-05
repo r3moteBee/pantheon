@@ -128,7 +128,7 @@ def gh(tmp_path):
          patch("artifacts.store.get_store", return_value=store), \
          patch("api.github_push.get_connection", return_value=conn), \
          patch("api.github_push.get_token", return_value="tok"), \
-         patch("api.github_push.get_project_binding", return_value=binding), \
+         patch("api.github_push.get_project_repo_for_tools", return_value=binding), \
          patch("api.github_push.mark_used"), \
          patch("api.connections.get_project_repo_for_tools", return_value=binding), \
          patch("api.connections.get_connection", return_value=conn), \

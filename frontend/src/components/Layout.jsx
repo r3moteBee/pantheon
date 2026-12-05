@@ -18,7 +18,7 @@ function VersionTag() {
 }
 
 // Navigation IA (UI review #14): "Workspace" is the active project (its
-// Chat / Memory / Artifacts / Repository / Tasks / Project Settings tabs,
+// Chat / Memory / Artifacts / Tasks / Project Settings tabs,
 // all under /chat); the rest applies to every project. The old global
 // Artifacts page is the "All" scope of the project Artifacts tab.
 const WORKSPACE_ITEM = { to: '/chat', icon: LayoutDashboard, label: 'Workspace' }

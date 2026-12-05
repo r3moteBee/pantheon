@@ -132,12 +132,6 @@ export const githubPushApi = {
   createRepo: (connectionId, body) => api.post(`/api/connections/github/${connectionId}/create-repo`, body),
 }
 
-export const projectRepoApi = {
-  get: (projectId) => api.get(`/api/projects/${projectId}/repo`),
-  bind: (projectId, body) => api.post(`/api/projects/${projectId}/repo`, body),
-  unbind: (projectId) => api.delete(`/api/projects/${projectId}/repo`),
-}
-
 export const localReposApi = {
   list: (projectId) => api.get(`/api/projects/${projectId}/local-repos`),
   create: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos`, { name }),
@@ -147,6 +141,9 @@ export const localReposApi = {
   publish: (projectId, name, body) =>
     api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/publish`, body),
   unlink: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/unlink`),
+  pull: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos/${encodeURIComponent(name)}/pull`),
+  clone: (projectId, body) => api.post(`/api/projects/${projectId}/local-repos/clone`, body),
+  fromFolder: (projectId, name) => api.post(`/api/projects/${projectId}/local-repos/from-folder`, { name }),
 }
 
 export const projectSettingsApi = {

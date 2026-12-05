@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from api.connections import (
-    _connect, get_connection, get_project_binding, get_token, mark_error, mark_used,
+    _connect, get_connection, get_project_repo_for_tools, get_token, mark_error, mark_used,
 )
 from integrations.github import GitHubAuthError, GitHubClient, GitHubError, GitHubForbidden, GitHubNotFound
 from integrations.github_push import PushError, push_files, sensitive_files, summary
@@ -120,15 +120,14 @@ def push_status(project_id: str, path_prefix: str | None = None) -> list[dict[st
 
 def resolve_repo(project_id: str, connection_id: str | None, owner: str | None,
                  repo: str | None) -> tuple[dict, str, str]:
-    """(connection row, owner, repo): the given repo, else the project's binding."""
+    """(connection row, owner, repo): the given repo, else the project's GitHub-linked repo folder."""
+    b = get_project_repo_for_tools(project_id)
     if not (owner and repo):
-        b = get_project_binding(project_id)
         if not b:
-            raise PushError("No repository given and the project has none bound. Pick one, or bind a "
-                            "repo to the project.")
+            raise PushError("No repository given and the project has no repo folder linked to GitHub. "
+                            "Pick a repository.")
         connection_id, owner, repo = connection_id or b["connection_id"], b["owner"], b["repo"]
     if not connection_id:
-        b = get_project_binding(project_id)
         connection_id = b["connection_id"] if b else None
     conn = get_connection(connection_id) if connection_id else None
     if not conn:

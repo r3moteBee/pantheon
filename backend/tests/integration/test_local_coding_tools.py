@@ -1,5 +1,7 @@
 """Tests for the local coding loop tools: git_sync_repo + run_command.
 
+(Repo folders themselves, incl. GitHub clone and binding migration, are in test_local_repos.py.)
+
 git_sync_repo network calls are mocked at the _run_git_cmd layer (same
 convention as test_git_tools.py); run_command executes for real through
 the subprocess sandbox.
@@ -89,69 +91,12 @@ _SPEC = {"connection_id": "c1", "owner": "octo", "repo": "demo",
 
 @pytest.mark.asyncio
 @patch("api.connections.get_project_repo_for_tools", return_value=None)
-async def test_git_sync_repo_no_binding(_mock_spec):
-    res = await execute_tool("git_sync_repo", {}, None, project_id="test", host_exec=True)
-    assert "No repo bound" in res
-
-
-@pytest.mark.asyncio
-@patch("api.connections.get_token", return_value="tok-secret")
-@patch("api.connections.get_project_repo_for_tools", return_value=_SPEC)
-@patch("agent.tools.workspace._run_git_cmd", new_callable=AsyncMock)
 @patch("agent.tools.workspace._get_workspace_base")
-async def test_git_sync_repo_clone_flow(mock_base, mock_run, _mock_spec, _mock_token, tmp_path):
+async def test_git_sync_repo_without_repo_explains(mock_base, _mock_spec, tmp_path):
+    # GitHub repos are repo folders now (clone/migration: test_local_repos.py).
     mock_base.return_value = tmp_path
-    mock_run.return_value = (0, "abc123 init", "")
-
     res = await execute_tool("git_sync_repo", {}, None, project_id="test", host_exec=True)
-
-    dest = tmp_path / "repos" / "octo__demo"
-    calls = [c.args for c in mock_run.await_args_list]
-    # Clone uses the clean URL, from the parent dir, no auto-init; the token
-    # travels in an http.extraheader env var, never in a URL / .git/config.
-    assert calls[0][0][:2] == ["clone", "https://github.com/octo/demo.git"]
-    assert calls[0][1] == dest.parent
-    env = mock_run.await_args_list[0].kwargs["env"]
-    assert env["GIT_CONFIG_KEY_0"] == "http.https://github.com/.extraheader"
-    assert all("tok-secret" not in str(a) for c in calls for a in c[0])
-    assert "Cloned octo/demo" in res
-    assert "repos/octo__demo" in res
-    assert "tok-secret" not in res
-
-
-@pytest.mark.asyncio
-@patch("api.connections.get_token", return_value="tok-secret")
-@patch("api.connections.get_project_repo_for_tools", return_value=_SPEC)
-@patch("agent.tools.workspace._run_git_cmd", new_callable=AsyncMock)
-@patch("agent.tools.workspace._get_workspace_base")
-async def test_git_sync_repo_update_flow(mock_base, mock_run, _mock_spec, _mock_token, tmp_path):
-    mock_base.return_value = tmp_path
-    dest = tmp_path / "repos" / "octo__demo"
-    (dest / ".git").mkdir(parents=True)  # simulate existing checkout
-    mock_run.return_value = (0, "ok", "")
-
-    res = await execute_tool("git_sync_repo", {"branch": "dev"}, None, project_id="test", host_exec=True)
-
-    calls = [c.args[0] for c in mock_run.await_args_list]
-    assert calls[0][0] == "fetch"
-    assert ["checkout", "dev"] in calls
-    assert "Updated existing checkout" in res
-    assert "tok-secret" not in res
-
-
-@pytest.mark.asyncio
-@patch("api.connections.get_token", return_value="tok-secret")
-@patch("api.connections.get_project_repo_for_tools", return_value=_SPEC)
-@patch("agent.tools.workspace._run_git_cmd", new_callable=AsyncMock)
-@patch("agent.tools.workspace._get_workspace_base")
-async def test_git_sync_repo_clone_failure_redacts_token(mock_base, mock_run, _mock_spec, _mock_token, tmp_path):
-    mock_base.return_value = tmp_path
-    mock_run.return_value = (128, "", "fatal: could not read from https://tok-secret@github.com/octo/demo.git")
-
-    res = await execute_tool("git_sync_repo", {}, None, project_id="test", host_exec=True)
-    assert "Clone failed" in res
-    assert "tok-secret" not in res
-    assert "********" in res
+    assert "has no repo yet" in res and "repo='<Name>'" in res and "Connect GitHub repo" in res
 
 
 # ── checkout resolution shared by git_* tools ───────────────────────────────

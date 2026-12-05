@@ -89,8 +89,9 @@ def _repo_checkout_dir(project_id: str | None, owner: str, repo: str) -> Path:
 
 
 def _resolve_repo_checkout(project_id: str | None) -> Path | None:
-    """Path of the bound repo's local checkout, or None if the project has
-    no repo binding or git_sync_repo hasn't cloned it yet."""
+    """Path of the project's GitHub repo checkout: its single GitHub-linked repo
+    folder (repos/local/<name>/), or for an old binding not yet migrated its
+    repos/<owner>__<repo>/ checkout. None if there is neither."""
     try:
         from api.connections import get_project_repo_for_tools
         spec = get_project_repo_for_tools(project_id or "default")
@@ -98,6 +99,13 @@ def _resolve_repo_checkout(project_id: str | None) -> Path | None:
         return None
     if not spec:
         return None
+    if spec.get("local_repo"):
+        try:
+            from integrations.local_repos import LocalRepoError, repo_dir
+            d = repo_dir(project_id, spec["local_repo"])
+        except (ImportError, LocalRepoError):
+            return None
+        return d if (d / ".git").exists() else None
     try:
         d = _repo_checkout_dir(project_id, spec["owner"], spec["repo"])
     except ValueError:

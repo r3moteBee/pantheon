@@ -121,7 +121,7 @@ async def test_sync_leaves_other_artifacts_in_the_folder_alone(env):
 @pytest.mark.asyncio
 async def test_git_tools_work_in_a_local_repo(env):
     res = await execute_tool("git_sync_repo", {"repo": "MazeGame"}, None, project_id="test", host_exec=True)
-    assert "Created local repo MazeGame" in res and "repos/local/MazeGame/" in res
+    assert "Created repo MazeGame" in res and "repos/local/MazeGame/" in res
     await execute_tool("write_file", {"path": "repos/local/MazeGame/game.js", "content": "x = 1\n"},
                        None, project_id="test", host_exec=True)
     # write_file doesn't mirror repos/ itself (the commit does, at the right path)
@@ -144,13 +144,13 @@ async def test_only_local_repo_is_the_default_without_a_binding(env):
     assert res == "Working tree clean."
     await lr.ensure("test", "Second")         # two repos: no guessing
     res = await execute_tool("git_status", {}, None, project_id="test", host_exec=True)
-    assert "no local checkout" in res
+    assert "several repos (Second, Solo)" in res
 
 
 @pytest.mark.asyncio
 async def test_sync_without_binding_points_at_local_repos(env):
     res = await execute_tool("git_sync_repo", {}, None, project_id="test", host_exec=True)
-    assert "No repo bound" in res and "repo='<Name>'" in res
+    assert "has no repo yet" in res and "repo='<Name>'" in res
 
 
 @pytest.mark.asyncio
@@ -169,7 +169,7 @@ async def test_push_pr_on_unlinked_repo_explains_and_mirrors(env):
     (d / "a.txt").write_text("a")
     await lr.commit_all(d, "a")
     res = await execute_tool("git_push_pr", {"repo": "Game", "title": "t"}, None, project_id="test", host_exec=True)
-    assert "not linked to GitHub" in res and "Repository tab" in res
+    assert "not linked to GitHub" in res and "GitHub button" in res
     assert _paths(env["store"]) == ["test/Game/a.txt"]
 
 
@@ -333,3 +333,159 @@ def test_has_local_repos(env):
     assert has_local_repos("test") is False
     (env["ws"] / "repos" / "local" / "X" / ".git").mkdir(parents=True)
     assert has_local_repos("test") is True
+
+
+# ── connect (clone) / pull / make a folder a repo ───────────────────────────
+
+@pytest.mark.asyncio
+async def test_clone_links_and_mirrors_then_pull_fast_forwards(env, remote):
+    other = env["tmp"] / "other"
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True, capture_output=True)
+    (other / "app.py").write_text("print(1)\n")
+    _git(other, "add", ".")
+    _git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app")
+    _git(other, "push", "-q", "origin", "HEAD:main")
+    res = await lr.clone("test", "game", connection_id="c1", owner="octo", repo="game", token="tok")
+    assert res["name"] == "game" and _paths(env["store"]) == ["test/game/app.py"]
+    d = env["ws"] / "repos" / "local" / "game"
+    assert lr.link_sync(d) == {"owner": "octo", "repo": "game", "connection_id": "c1", "default_branch": "main"}
+    assert lr.linked_repos("test") == [("game", lr.link_sync(d))]
+    assert (d / ".git" / "hooks" / "pre-commit").exists()
+
+    (other / "app.py").write_text("print(2)\n")
+    _git(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "two")
+    _git(other, "push", "-q", "origin", "HEAD:main")
+    out = await lr.pull("test", "game", "tok")
+    assert "up to date" in out["note"]
+    assert env["store"].get_by_path("test", "test/game/app.py")["content"] == "print(2)\n"
+
+
+@pytest.mark.asyncio
+async def test_clone_of_empty_repo_gets_a_first_commit(env, remote):
+    await lr.clone("test", "fresh", connection_id="c1", owner="octo", repo="fresh", token="tok")
+    d = env["ws"] / "repos" / "local" / "fresh"
+    assert _git(d, "branch", "--show-current") == "main" and _git(d, "rev-list", "--count", "HEAD") == "1"
+
+
+@pytest.mark.asyncio
+async def test_clone_refuses_existing_name(env, remote):
+    await lr.ensure("test", "game")
+    with pytest.raises(lr.LocalRepoError, match="already exists"):
+        await lr.clone("test", "game", connection_id="c1", owner="octo", repo="game", token="tok")
+
+
+@pytest.mark.asyncio
+async def test_folder_becomes_a_repo_and_owns_its_files(env):
+    st = env["store"]
+    st.create(project_id="test", path="test/Notes/a.md", content="A", content_type="text/markdown")
+    st.create(project_id="test", path="test/Notes/sub/b.txt", content="B", content_type="text/plain")
+    res = await lr.from_folder("test", "Notes")
+    assert res["files"] == 2
+    d = env["ws"] / "repos" / "local" / "Notes"
+    assert (d / "sub" / "b.txt").read_text() == "B" and _git(d, "rev-list", "--count", "HEAD") == "2"
+    assert st.get_by_path("test", "test/Notes/a.md")["source"]["kind"] == "local_repo"
+    (d / "a.md").unlink()
+    await lr.commit_all(d, "drop a")
+    await lr.sync_to_artifacts("test", "Notes")
+    assert _paths(st) == ["test/Notes/sub/b.txt"]
+    with pytest.raises(lr.LocalRepoError, match="already a repo"):
+        await lr.from_folder("test", "Notes")
+    with pytest.raises(lr.LocalRepoError, match="No artifacts"):
+        await lr.from_folder("test", "Empty")
+
+
+def test_linked_repo_folder_is_the_projects_github_repo(env, tmp_path):
+    # env patches get_project_repo_for_tools; test the real one here.
+    import api.connections as conns
+    d = env["ws"] / "repos" / "local" / "site"
+    d.mkdir(parents=True)
+    _git(d, "init", "-q")
+    _git(d, "config", "pantheon.remote", "octo/site")
+    _git(d, "config", "pantheon.connection", "c9")
+    _git(d, "config", "pantheon.defaultBranch", "trunk")
+    with patch.object(conns, "get_project_binding", return_value=None):
+        spec = conns._linked_spec("test")
+        assert spec == {"connection_id": "c9", "owner": "octo", "repo": "site", "default_branch": "trunk",
+                        "local_repo": "site"}
+        e = env["ws"] / "repos" / "local" / "other"
+        e.mkdir()
+        _git(e, "init", "-q")
+        _git(e, "config", "pantheon.remote", "octo/other")
+        assert conns._linked_spec("test") is None            # two linked: no default
+
+
+def test_clone_api_validates_names(env):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import api.local_repos as api_lr
+    app = FastAPI()
+    app.include_router(api_lr.router, prefix="/api")
+    client = TestClient(app)
+    with patch.object(api_lr, "_token_for", return_value="tok"):
+        for owner, repo, name in [("..", "x", None), ("o", "..", None), ("o", "a/b", None), ("o", "r", "../x")]:
+            r = client.post("/api/projects/test/local-repos/clone",
+                            json={"connection_id": "c1", "owner": owner, "repo": repo, "name": name})
+            assert r.status_code == 400, (owner, repo, name, r.text)
+
+
+# ── migration of old project bindings ───────────────────────────────────────
+
+def _bind(project, owner="octo", repo="game", branch="main"):
+    from api.connections import _connect
+    with _connect() as c:
+        c.execute("DELETE FROM project_repo_bindings WHERE project_id = ?", (project,))
+        c.execute("INSERT INTO project_repo_bindings (project_id, connection_id, owner, repo, default_branch, bound_at) "
+                  "VALUES (?,?,?,?,?,?)", (project, "c1", owner, repo, branch, "2026-01-01"))
+
+
+def _binding(project):
+    from api.connections import get_project_binding
+    return get_project_binding(project)
+
+
+@pytest.mark.asyncio
+async def test_migration_moves_an_existing_checkout(env):
+    old = env["ws"] / "repos" / "octo__game"
+    old.mkdir(parents=True)
+    _git(old, "init", "-q", "-b", "main")
+    (old / "x.py").write_text("x")
+    _git(old, "add", ".")
+    _git(old, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+    _bind("migA")
+    assert await lr.migrate_binding("migA") == "game"
+    d = env["ws"] / "repos" / "local" / "game"
+    assert not old.exists() and (d / "x.py").exists()
+    assert lr.link_sync(d)["repo"] == "game" and _binding("migA") is None
+    assert "test/game/x.py" not in _paths(env["store"])           # mirrored under migA's slug
+    assert "migA/game/x.py" in _paths(env["store"], "migA")
+    assert await lr.migrate_binding("migA") is None               # nothing left
+
+
+@pytest.mark.asyncio
+async def test_migration_clones_when_there_is_no_checkout(env, remote):
+    _bind("migB", repo="game")
+    with patch("api.connections.get_token", return_value="tok"):
+        assert await lr.migrate_binding("migB") == "game"
+    d = env["ws"] / "repos" / "local" / "game"
+    assert lr.link_sync(d)["owner"] == "octo" and _binding("migB") is None
+
+
+@pytest.mark.asyncio
+async def test_failed_migration_keeps_the_binding(env):
+    _bind("migC", repo="gone")
+    with patch("api.connections.get_token", return_value="tok-secret"), \
+         patch("integrations.local_repos.remote_url", return_value=str(env["tmp"] / "missing.git")):
+        await lr.ensure_migrated("migC")                          # logs, never raises
+        with pytest.raises(lr.LocalRepoError) as ei:
+            await lr.migrate_binding("migC")
+    assert "tok-secret" not in str(ei.value)
+    assert _binding("migC") is not None
+    assert not (env["ws"] / "repos" / "local" / "gone").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_picks_a_free_name(env, remote):
+    await lr.ensure("migD", "game")                              # unrelated repo folder already named game
+    _bind("migD", owner="octo", repo="game")
+    with patch("api.connections.get_token", return_value="tok"):
+        assert await lr.migrate_binding("migD") == "game-octo"

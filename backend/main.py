@@ -207,6 +207,14 @@ async def lifespan(app: FastAPI):
             logger.warning("ChromaDB warmup skipped: %s", _e)
     from utils.background import spawn
     spawn(_warmup(), name="warmup")
+
+    async def _migrate_repo_bindings():
+        # Old project → GitHub repo bindings become linked repo folders (integrations/local_repos).
+        from integrations.local_repos import migrate_all
+        done = await migrate_all()
+        if done:
+            logger.info("Repo bindings migrated to repo folders: %s", ", ".join(done))
+    spawn(_migrate_repo_bindings(), name="repo-binding-migration")
     yield
 
     # Phase H — stop jobs worker + watchdog

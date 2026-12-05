@@ -3,11 +3,11 @@ import {
   FolderOpen, FileText, Code, Image as ImageIcon, FileSpreadsheet,
   Presentation, FileType, Star, Trash2, Plus, Upload, RefreshCw, Search,
   Save, Download, X, Tag, Edit3, Eye, History, FileCode,
-  PanelLeftClose, PanelLeftOpen, Move, Copy, Github, HardDriveDownload, Pencil, Info,
+  PanelLeftClose, PanelLeftOpen, Move, Copy, Github, HardDriveDownload, Pencil, Info, GitBranch,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import DOMPurify from 'dompurify'
-import { api, artifactsApi, projectsApi } from '../api/client'
+import { api, artifactsApi, projectsApi, localReposApi } from '../api/client'
 import CoreEditor from '../components/CoreEditor'
 import InfoBox from '../components/InfoBox'
 import Time from '../components/Time'
@@ -15,6 +15,7 @@ import { findLikelyDuplicates } from '../components/memory/duplicates'
 import FolderTree from '../components/FolderTree'
 import MoveModal from '../components/MoveModal'
 import PushToGitHubModal from '../components/PushToGitHubModal'
+import { RepoBar, NewRepoModal, ConnectRepoModal, FolderGitHubChoice, REPO_NAME_RE } from '../components/RepoFolders'
 import WorkspaceImportModal from '../components/WorkspaceImportModal'
 import { useStore } from '../store'
 import Markdown from '../components/Markdown'
@@ -89,6 +90,9 @@ function AboutArtifacts() {
             <li><strong>Versions</strong>: every save creates a new version;
               open the history pane (clock icon) to diff or restore.</li>
             <li><strong>Bulk select</strong>: check rows to zip-export, move or delete in batch.</li>
+            <li><strong>Repo folders</strong> (git icon) are coding projects with a git history: the agent
+              commits to them and every commit shows up as files here. Publish one to GitHub, or use
+              Repo → Connect GitHub repo to bring a GitHub repo in.</li>
             <li>Saving to the same path <em>updates</em> the
               existing artifact (a new version). Pass{' '}
               <code className="text-sky-200">force_new=true</code>{' '}
@@ -215,7 +219,7 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
   const linkedId = lockedProjectId ? null : searchParams.get('id')
   const [activeId, setActiveId] = useState(linkedId)
   useEffect(() => { if (linkedId) setActiveId(linkedId) }, [linkedId])
-  // /chat?tab=artifacts&folder=<slug>/<folder>/ opens that folder (Repository tab → local repo files).
+  // /chat?tab=artifacts&folder=<slug>/<folder>/ opens that folder (e.g. a repo folder).
   const linkedFolder = lockedProjectId ? null : searchParams.get('folder')
   useEffect(() => { if (linkedFolder) setFilterFolder(linkedFolder.replace(/\/+$/, '')) }, [linkedFolder])
   // null = follow the auto rule; true/false = the user's choice while an artifact is open.
@@ -235,6 +239,10 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
   // crossProjectMove shape: { id, source, dest: { project_id, folder }, mode: 'move'|'duplicate' }
   const [moveModal, setMoveModal] = useState(null)
   const [pushModal, setPushModal] = useState(null)   // { pathPrefix?, artifactIds?, label }
+  const [repos, setRepos] = useState([])             // repo folders of the project (integrations/local_repos)
+  const [repoModal, setRepoModal] = useState(null)   // 'new' | 'connect' | 'from-folder' | 'github-choice'
+  const [repoMenu, setRepoMenu] = useState(false)
+  const [publishOpen, setPublishOpen] = useState(false)
   const [showWorkspaceImport, setShowWorkspaceImport] = useState(false)
   // moveModal shape: { ids: string[], mode: 'move' | 'duplicate' }
   const [toast, setToast] = useState(null)
@@ -259,13 +267,15 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
       if (search) params.search = search
       params.sort = sort
 
-      const [list, foldersRes, tagsRes] = await Promise.all([
+      const [list, foldersRes, tagsRes, reposRes] = await Promise.all([
         artifactsApi.list(projectId, params),
         artifactsApi.folders(projectId),
         artifactsApi.tags(projectId),
+        projectId === 'all' ? null : localReposApi.list(projectId).catch(() => null),
       ])
       // Drop stale responses — a newer refresh has superseded this one.
       if (seq !== refreshSeq.current) return
+      setRepos(reposRes?.data?.repos || [])
       setItems(list.data.artifacts || [])
       setFolders(foldersRes.data.folders || [])
       setTagCounts(tagsRes.data.tags || {})
@@ -303,6 +313,16 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
     })()
     return () => { cancelled = true }
   }, [])
+
+  // Repo folders: artifact_folder is "<slug>/<name>/"; filterFolder has no trailing slash.
+  const repoFolders = React.useMemo(
+    () => new Set(repos.filter((r) => r.artifact_folder).map((r) => r.artifact_folder.replace(/\/+$/, ''))), [repos])
+  const currentRepo = filterFolder ? repos.find((r) => r.artifact_folder === filterFolder + '/') : null
+  // Only a top-level folder (<slug>/<name>) with a valid name can become a repo.
+  const folderCanBeRepo = !!filterFolder && projectId !== 'all' && !currentRepo
+    && filterFolder.split('/').length === 2 && REPO_NAME_RE.test(filterFolder.split('/')[1])
+  const publishAfterRepo = useRef(false)
+  useEffect(() => { setPublishOpen(false) }, [filterFolder, projectId])
 
   const toggleSelect = (id) => {
     const next = new Set(selected)
@@ -472,7 +492,8 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
                 : [{
                     project_id: projectId,
                     project_name: (allProjects.find((p) => p.id === projectId) || {}).name || projectId,
-                    folders,
+                    // A new repo has no files yet; show its folder anyway.
+                    folders: [...new Set([...folders, ...repoFolders])],
                   }]
             }
             selected={{ project_id: projectId, folder: filterFolder }}
@@ -480,6 +501,7 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
             onDrop={handleArtifactDrop}
             collapsedKey="pan_artifacts_rail_collapsed"
             showProjects="multi-only"
+            repoFolders={projectId === 'all' ? null : repoFolders}
           />
         </div>
 
@@ -584,6 +606,34 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
                 <HardDriveDownload className="w-3.5 h-3.5" />
               </button>
             )}
+            {projectId !== 'all' && (
+              <div className="relative">
+                <button
+                  onClick={() => setRepoMenu((v) => !v)}
+                  aria-expanded={repoMenu}
+                  aria-haspopup="menu"
+                  title="Repo folders: code with a git history, optionally on GitHub"
+                  className="h-full py-1.5 px-2 bg-gray-850 hover:bg-gray-800 text-gray-200 rounded text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <GitBranch className="w-3.5 h-3.5" /> Repo
+                </button>
+                {repoMenu && (
+                  <div role="menu" className="absolute right-0 mt-1 z-30 w-56 rounded border border-gray-700 bg-gray-900 shadow-lg py-1 text-xs"
+                       onMouseLeave={() => setRepoMenu(false)}>
+                    <button role="menuitem" onClick={() => { setRepoMenu(false); setRepoModal('new') }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-gray-800 flex items-center gap-2"><Plus className="w-3 h-3" /> New repo</button>
+                    <button role="menuitem" onClick={() => { setRepoMenu(false); setRepoModal('connect') }}
+                            className="w-full text-left px-3 py-1.5 hover:bg-gray-800 flex items-center gap-2"><Github className="w-3 h-3" /> Connect GitHub repo</button>
+                    {folderCanBeRepo && (
+                      <button role="menuitem" onClick={() => { setRepoMenu(false); setRepoModal('from-folder') }}
+                              className="w-full text-left px-3 py-1.5 hover:bg-gray-800 flex items-center gap-2">
+                        <GitBranch className="w-3 h-3" /> Make {filterFolder.split('/').pop()} a repo
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <Search className="w-3 h-3 text-gray-400 shrink-0" aria-hidden="true" />
@@ -618,12 +668,12 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
                 <Download className="w-3 h-3" />
               </a>
             )}
-            {filterFolder && projectId !== 'all' && (
+            {filterFolder && projectId !== 'all' && !currentRepo?.linked && (
               <button
-                onClick={() => setPushModal({ pathPrefix: filterFolder + '/', label: filterFolder })}
+                onClick={() => currentRepo ? setPublishOpen(true) : setRepoModal('github-choice')}
                 className="text-gray-400 hover:text-gray-200"
-                title={`Push ${filterFolder.split('/').pop()} to GitHub`}
-                aria-label={`Push ${filterFolder.split('/').pop()} to GitHub`}
+                title={`${currentRepo ? 'Publish' : 'Push'} ${filterFolder.split('/').pop()} to GitHub`}
+                aria-label={`${currentRepo ? 'Publish' : 'Push'} ${filterFolder.split('/').pop()} to GitHub`}
               >
                 <Github className="w-3 h-3" />
               </button>
@@ -665,6 +715,10 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
             </div>
           )}
         </div>
+        {currentRepo && projectId !== 'all' && (
+          <RepoBar projectId={projectId} repo={currentRepo} publishOpen={publishOpen}
+                   setPublishOpen={setPublishOpen} onChanged={refresh} />
+        )}
         {/* Select-all row */}
         {items.length > 0 && (
           <div className="px-3 py-1.5 border-b border-gray-900 flex items-center gap-2 text-xs text-gray-400 bg-gray-950">
@@ -798,6 +852,43 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
             await refresh()
             setToast(`Copied ${r.copied} file${r.copied === 1 ? '' : 's'} from the workspace` + (r.folder ? ` to ${r.folder}` : ''))
           }}
+        />
+      )}
+      {(repoModal === 'new' || repoModal === 'from-folder') && (
+        <NewRepoModal
+          projectId={projectId}
+          folderName={repoModal === 'from-folder' ? filterFolder.split('/').pop() : null}
+          onClose={() => setRepoModal(null)}
+          onDone={async (folder) => {
+            const thenPublish = repoModal === 'from-folder' && publishAfterRepo.current
+            publishAfterRepo.current = false
+            setRepoModal(null)
+            if (folder) setFilterFolder(folder.replace(/\/+$/, ''))
+            await refresh()
+            if (thenPublish) setPublishOpen(true)
+            setToast(repoModal === 'new' ? 'Repo created' : 'The folder is now a repo')
+          }}
+        />
+      )}
+      {repoModal === 'connect' && (
+        <ConnectRepoModal
+          projectId={projectId}
+          onClose={() => setRepoModal(null)}
+          onDone={async (folder) => {
+            setRepoModal(null)
+            if (folder) setFilterFolder(folder.replace(/\/+$/, ''))
+            await refresh()
+            setToast('GitHub repo connected')
+          }}
+        />
+      )}
+      {repoModal === 'github-choice' && (
+        <FolderGitHubChoice
+          folderName={filterFolder.split('/').pop()}
+          canBeRepo={folderCanBeRepo}
+          onClose={() => setRepoModal(null)}
+          onMakeRepo={() => { publishAfterRepo.current = true; setRepoModal('from-folder') }}
+          onPushOnce={() => { setRepoModal(null); setPushModal({ pathPrefix: filterFolder + '/', label: filterFolder }) }}
         />
       )}
       {pushModal && (
