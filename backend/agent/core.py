@@ -19,7 +19,7 @@ from agent.sources import evidence_from, has_url, pick_sources
 from agent.history import SESSION_RECENT_MESSAGES, budget_history, resolve_budget
 from agent.prompts import build_system_prompt, render_turn_context
 from agent.tools import (BOT_BLOCKED_TOOLS, HOST_EXEC_TOOLS, REPO_TOOLS, execute_tool, get_all_tool_schemas,
-                         is_bot_channel, repo_bound)
+                         has_local_repos, is_bot_channel, repo_bound)
 from agent.text_tool_calls import might_be_tool_call, recover as recover_tool_calls
 from agent import context_fit, tool_results
 from config import get_settings
@@ -296,8 +296,12 @@ class AgentCore:
         tool_status: Any = None,
         cancel_events: dict[str, asyncio.Event] | None = None,
         confirm: Any = None,
+        local_code: bool = False,
     ):
         self.provider = provider
+        # A coding task on a local repo (integrations/local_repos): the git_*
+        # tools are offered even though no GitHub repo is bound.
+        self.local_code = local_code
         # How an MCP server asks the user for input mid-call
         # (mcp_client.elicitation.Elicitor). Only a person at the web UI can
         # answer a form, so it is dropped for bots and background turns.
@@ -828,7 +832,10 @@ class AgentCore:
                 all_tools = [t for t in all_tools
                              if t.get("function", {}).get("name") not in BOT_BLOCKED_TOOLS]
             if not repo_bound(self.project_id):
-                all_tools = [t for t in all_tools if t.get("function", {}).get("name") not in REPO_TOOLS]
+                # Local repos (repos/local/<name>/) use the git_* tools too; `github` needs GitHub.
+                hidden = ({"github"} if (self.local_code or has_local_repos(self.project_id))
+                          else REPO_TOOLS)
+                all_tools = [t for t in all_tools if t.get("function", {}).get("name") not in hidden]
             if self.only_tools is not None:
                 all_tools = [t for t in all_tools if t.get("function", {}).get("name") in self.only_tools]
 

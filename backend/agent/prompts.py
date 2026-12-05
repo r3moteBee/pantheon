@@ -252,6 +252,25 @@ def build_system_prompt(
                 "narrating success.\n"
             )
 
+    # Local repos (code kept in Pantheon, integrations/local_repos): only
+    # where the git/shell tools exist and no GitHub repo is bound.
+    if project_id and host_exec and not _repo_spec:
+        try:
+            from integrations.local_repos import names as _local_names
+            _local = _local_names(project_id)
+        except Exception:
+            _local = []
+        if _local:
+            repo_section = (
+                "\n\n## Local code repos\n"
+                f"Code kept in Pantheon: {', '.join(_local)} (git repos at `repos/local/<name>/` in the "
+                "workspace; every commit is mirrored to artifacts `<name>/`). Work in one with "
+                "`git_sync_repo(repo=…)`, `write_file('repos/local/<name>/<path>')`, `run_command(repo=…)` and "
+                "`git_commit(repo=…)`; merge only with `git_merge`; validate with run_command before "
+                "committing. A new coding project is `git_sync_repo(repo='<NewName>')` or a coding_task "
+                "with repo_name.\n"
+            )
+
     # Static: the per-turn memories and time go in the user message
     # (render_turn_context), so this prompt is identical from turn to turn.
     memory_section = "\n\n## Recalled memory\n" + MEMORY_GUIDANCE

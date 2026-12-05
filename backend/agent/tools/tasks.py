@@ -74,16 +74,20 @@ SCHEMAS: list[dict[str, Any]] = [
                             "than ~5), a sourced note per item, then a summary; needs items and item_question. "
                             "iteration_loop: execute/review turns ('loop', 'iterate N times'), each saved as "
                             "iteration/<job id, 8 chars>/turn-01.md... coding_task: a coding agent edits the "
-                            "bound repo and opens a PR - only for writing code; web chat only, starts at once."
+                            "bound repo (PR) or local repo repo_name - only for writing code; web chat only, starts at once."
                         )
                     },
                     "coding_context": {
                         "type": "string",
                         "description": "coding_task: stack, file layout, conventions."
                     },
+                    "repo_name": {
+                        "type": "string",
+                        "description": "coding_task: local repo name."
+                    },
                     "branch_name": {
                         "type": "string",
-                        "description": "coding_task: branch (auto if omitted)."
+                        "description": "coding_task: branch (auto)."
                     },
                     "base_branch": {
                         "type": "string",
@@ -207,7 +211,8 @@ SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "start_coding_task",
             "description": (
-                "Background coding agent that edits the bound GitHub repo and opens a PR. ONLY for "
+                "Background coding agent that edits the bound GitHub repo and opens a PR, or works in a "
+                "local repo kept in Pantheon (repo_name; the default when no repo is bound). ONLY for "
                 "authoring code (fix a bug, add a feature, refactor, open a PR) — never for ingest, "
                 "research, summarizing, indexing or running a skill; do those inline or with "
                 "create_task. First build coding_context with github_list_directory / "
@@ -235,6 +240,10 @@ SCHEMAS: list[dict[str, Any]] = [
                     "base_branch": {
                         "type": "string",
                         "description": "Optional override for the base branch; defaults to bound repo's default."
+                    },
+                    "repo_name": {
+                        "type": "string",
+                        "description": "Local repo to work in (created if new), e.g. 'MazeGame'."
                     }
                 },
                 "required": ["task_description"]
@@ -367,6 +376,7 @@ async def _tool_create_task(ctx: ToolContext, tool_name: str, tool_args: dict[st
             "coding_context": tool_args.get("coding_context"),
             "branch_name": tool_args.get("branch_name"),
             "base_branch": tool_args.get("base_branch"),
+            "repo_name": tool_args.get("repo_name"),
         })
     from tasks.scheduler import schedule_agent_task
     plan_text = (tool_args.get("plan") or "").strip()
@@ -718,6 +728,12 @@ async def _tool_start_coding_task(ctx: ToolContext, tool_name: str, tool_args: d
         "branch_name": tool_args.get("branch_name"),
         "base_branch": tool_args.get("base_branch"),
     }
+    if (tool_args.get("repo_name") or "").strip():
+        from integrations.local_repos import LocalRepoError, validate_name
+        try:
+            payload["local_repo"] = validate_name(tool_args["repo_name"])
+        except LocalRepoError as e:
+            return f"start_coding_task: {e}"
     j = get_store().create(
         job_type="coding_task",
         project_id=effective_project,

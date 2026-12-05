@@ -65,6 +65,10 @@ SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Subdirectory to run in."
                     },
+                    "repo": {
+                        "type": "string",
+                        "description": "Local repo to run in."
+                    },
                     "timeout_seconds": {
                         "type": "integer"
                     }
@@ -116,7 +120,17 @@ async def _tool_run_command(ctx: ToolContext, tool_name: str, tool_args: dict[st
         return "run_command: empty command argument"
     timeout = int(tool_args.get("timeout_seconds") or 120)
     timeout = max(1, min(timeout, 1800))
-    base = _ws._resolve_repo_checkout(effective_project) or _ws._get_workspace_base(effective_project)
+    if (tool_args.get("repo") or "").strip():
+        from integrations import local_repos as _lr
+        try:
+            base = _lr.repo_dir(effective_project, tool_args["repo"])
+        except _lr.LocalRepoError as e:
+            return f"run_command: {e}"
+        if not (base / ".git").is_dir():
+            return (f"run_command: no local repo named {tool_args['repo']!r} yet; git_sync_repo with "
+                    f"repo='{tool_args['repo']}' creates it.")
+    else:
+        base = _ws._resolve_repo_checkout(effective_project) or _ws._get_workspace_base(effective_project)
     workdir = (tool_args.get("workdir") or "").strip().lstrip("/")
     if workdir:
         cand = (base / workdir).resolve()

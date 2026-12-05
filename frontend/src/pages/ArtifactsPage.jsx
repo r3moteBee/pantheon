@@ -215,6 +215,9 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
   const linkedId = lockedProjectId ? null : searchParams.get('id')
   const [activeId, setActiveId] = useState(linkedId)
   useEffect(() => { if (linkedId) setActiveId(linkedId) }, [linkedId])
+  // /chat?tab=artifacts&folder=<slug>/<folder>/ opens that folder (Repository tab → local repo files).
+  const linkedFolder = lockedProjectId ? null : searchParams.get('folder')
+  useEffect(() => { if (linkedFolder) setFilterFolder(linkedFolder.replace(/\/+$/, '')) }, [linkedFolder])
   // null = follow the auto rule; true/false = the user's choice while an artifact is open.
   const [railOverride, setRailOverride] = useState(null)
   useEffect(() => { if (!activeId) setRailOverride(null) }, [activeId])
