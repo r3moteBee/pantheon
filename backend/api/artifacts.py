@@ -336,6 +336,18 @@ async def export_all(project_id: str = Query("default"),
     )
 
 
+@router.get("/artifacts/site-preview")
+async def site_preview(project_id: str = Query(...), path: str = Query(...)) -> dict[str, Any]:
+    """An HTML artifact bundled with the files it uses, for the sandboxed Preview frame."""
+    from artifacts import site_preview as site_mod
+    try:
+        return site_mod.build(get_store(), project_id, path)
+    except LookupError:
+        raise HTTPException(status_code=404, detail=f"no artifact at {path!r}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/artifacts/{artifact_id}")
 async def get_artifact(artifact_id: str) -> dict[str, Any]:
     a = get_store().get(artifact_id)

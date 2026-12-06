@@ -157,6 +157,14 @@ How they work:
 - Projects that had a GitHub repo bound in older versions (the Repository tab) got it as a linked repo folder named after the repository, automatically.
 - Project exports carry the code as artifacts, but not the git history (see Limits).
 
+### Previewing web pages
+
+An HTML artifact can run as a page. Open it and pick the **Preview** tab, or use the **Preview** button on a folder (in a repo folder's bar, or the ▶ icon in a plain folder's toolbar) that has an `index.html`. The page gets the folder's CSS, JavaScript (including ES modules), images, sounds and data files, so a plain HTML/CSS/JS project such as a browser game runs as it is. The toolbar can run it again (after you save changes), open it full size, or open it in a new tab. Links to the folder's other `.html` pages open there too.
+
+- It shows the saved files, so save an edit first. In a repo folder, that means the last commit.
+- It runs sandboxed: the page's scripts work but can't see your Pantheon session or call Pantheon. It can still load things from the internet, as a web page would.
+- Projects that need a build step (npm packages, React/Vite, TypeScript) or a server can't run here; a note says so when a page imports packages. Files over 8 MB (24 MB in all) are left out.
+
 ### Pushing artifacts to GitHub
 
 A folder of artifacts (or a set of selected files) can be committed to a GitHub repository in one go. It needs a GitHub connection: a personal access token with write access to the repo, added under Connections → GitHub. To create repositories from Pantheon, the token also needs the `repo` scope (classic) or Administration write (fine-grained).

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import {
+import { Play,
   GitBranch, GitCommit, RefreshCw, Loader, Upload, Github, X, AlertTriangle, Download, Unlink, ExternalLink, Plus,
 } from 'lucide-react'
 import { connectionsApi, githubPushApi, localReposApi } from '../api/client'
@@ -21,7 +21,7 @@ const field = 'w-full px-2 py-1.5 text-xs bg-gray-800 border border-gray-700 rou
 
 
 /** The bar above a repo folder's files: branch, last commit, history, and its GitHub remote. */
-export function RepoBar({ projectId, repo, publishOpen, setPublishOpen, onChanged }) {
+export function RepoBar({ projectId, repo, publishOpen, setPublishOpen, onChanged, onPreview }) {
   const [busy, setBusy] = useState(null)
   const [note, setNote] = useState(null)
   const [log, setLog] = useState(null)
@@ -74,6 +74,11 @@ export function RepoBar({ projectId, repo, publishOpen, setPublishOpen, onChange
           <button onClick={sync} disabled={!!busy} className={smallBtn} title="Copy the latest commit into these files again">
             {busy === 'sync' ? <Loader className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />} Re-sync
           </button>
+          {onPreview && (
+            <button onClick={onPreview} className={smallBtn} title="Run index.html with the folder's CSS, JS and images">
+              <Play className="w-3 h-3" /> Preview
+            </button>
+          )}
           <span className="ml-auto" />
           {repo.linked ? (
             <>

@@ -3,7 +3,7 @@ import {
   FolderOpen, FileText, Code, Image as ImageIcon, FileSpreadsheet,
   Presentation, FileType, Star, Trash2, Plus, Upload, RefreshCw, Search,
   Save, Download, X, Tag, Edit3, Eye, History, FileCode,
-  PanelLeftClose, PanelLeftOpen, Move, Copy, Github, HardDriveDownload, Pencil, Info, GitBranch,
+  PanelLeftClose, PanelLeftOpen, Move, Copy, Github, HardDriveDownload, Pencil, Info, GitBranch, Play,
 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import DOMPurify from 'dompurify'
@@ -16,6 +16,7 @@ import FolderTree from '../components/FolderTree'
 import MoveModal from '../components/MoveModal'
 import PushToGitHubModal from '../components/PushToGitHubModal'
 import { RepoBar, NewRepoModal, ConnectRepoModal, FolderGitHubChoice, REPO_NAME_RE } from '../components/RepoFolders'
+import { SiteFrame, SitePreviewModal, isHtmlPath } from '../components/SitePreview'
 import WorkspaceImportModal from '../components/WorkspaceImportModal'
 import { useStore } from '../store'
 import Markdown from '../components/Markdown'
@@ -241,6 +242,7 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
   const [pushModal, setPushModal] = useState(null)   // { pathPrefix?, artifactIds?, label }
   const [repos, setRepos] = useState([])             // repo folders of the project (integrations/local_repos)
   const [repoModal, setRepoModal] = useState(null)   // 'new' | 'connect' | 'from-folder' | 'github-choice'
+  const [sitePreview, setSitePreview] = useState(null) // path of the HTML page running full size
   const [repoMenu, setRepoMenu] = useState(false)
   const [publishOpen, setPublishOpen] = useState(false)
   const [showWorkspaceImport, setShowWorkspaceImport] = useState(false)
@@ -320,6 +322,9 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
   const currentRepo = filterFolder ? repos.find((r) => r.artifact_folder === filterFolder + '/') : null
   // Only a top-level folder (<slug>/<name>) with a valid name can become a repo.
   const folderCanBeRepo = !!filterFolder && projectId !== 'all' && !currentRepo
+  // A folder with an index.html can run as a page (Preview).
+  const folderIndex = filterFolder && projectId !== 'all'
+    ? items.find((a) => a.path === filterFolder + '/index.html' || a.path === filterFolder + '/index.htm') : null
     && filterFolder.split('/').length === 2 && REPO_NAME_RE.test(filterFolder.split('/')[1])
   const publishAfterRepo = useRef(false)
   useEffect(() => { setPublishOpen(false) }, [filterFolder, projectId])
@@ -668,6 +673,16 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
                 <Download className="w-3 h-3" />
               </a>
             )}
+            {folderIndex && !currentRepo && (
+              <button
+                onClick={() => setSitePreview(folderIndex.path)}
+                className="text-gray-400 hover:text-gray-200"
+                title={`Preview ${filterFolder.split('/').pop()} (runs index.html)`}
+                aria-label={`Preview ${filterFolder.split('/').pop()}`}
+              >
+                <Play className="w-3 h-3" />
+              </button>
+            )}
             {filterFolder && projectId !== 'all' && !currentRepo?.linked && (
               <button
                 onClick={() => currentRepo ? setPublishOpen(true) : setRepoModal('github-choice')}
@@ -717,7 +732,8 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
         </div>
         {currentRepo && projectId !== 'all' && (
           <RepoBar projectId={projectId} repo={currentRepo} publishOpen={publishOpen}
-                   setPublishOpen={setPublishOpen} onChanged={refresh} />
+                   setPublishOpen={setPublishOpen} onChanged={refresh}
+                   onPreview={folderIndex ? () => setSitePreview(folderIndex.path) : undefined} />
         )}
         {/* Select-all row */}
         {items.length > 0 && (
@@ -882,6 +898,9 @@ export default function ArtifactsPage({ lockedProjectId = null }) {
           }}
         />
       )}
+      {sitePreview && (
+        <SitePreviewModal projectId={projectId} path={sitePreview} onClose={() => setSitePreview(null)} />
+      )}
       {repoModal === 'github-choice' && (
         <FolderGitHubChoice
           folderName={filterFolder.split('/').pop()}
@@ -964,6 +983,7 @@ function ArtifactDetail({ id, onChanged, onClose, onRequestMove, onMissing }) {
   const [showVersions, setShowVersions] = React.useState(false)
   const [editSummary, setEditSummary] = React.useState('')
   const [tagDraft, setTagDraft] = React.useState('')
+  const [fullPreview, setFullPreview] = React.useState(null)
 
   const load = async () => {
     setLoading(true)
@@ -994,8 +1014,11 @@ function ArtifactDetail({ id, onChanged, onClose, onRequestMove, onMissing }) {
 
   const ct = artifact.content_type || ''
   const isText = !!ct.match(/^(text\/|application\/(json|yaml|xml)|chat-export)/)
+  // HTML runs as a page (SitePreview); everything else uses the static preview.
+  const isSite = isText && (isHtmlPath(artifact.path) || ct === 'text/html')
   const previewSupported = !!preview && preview.type !== 'unsupported' && preview.type !== 'text'
     || ct === 'text/markdown'   // markdown always supports rendered preview
+    || isSite
   const Icon = iconForType(ct)
   const dirty = isText && draft !== (artifact.content || '')
   const versionNumber = versions.find((v) => v.id === artifact.current_version_id)?.version_number
@@ -1034,6 +1057,9 @@ function ArtifactDetail({ id, onChanged, onClose, onRequestMove, onMissing }) {
 
   return (
     <div className="h-full flex flex-col">
+      {fullPreview && (
+        <SitePreviewModal projectId={artifact.project_id} path={fullPreview} onClose={() => setFullPreview(null)} />
+      )}
       {/* Header */}
       {/* In a narrow viewer the action buttons wrap under the title (flex-wrap + the
           title's min width) instead of squeezing it to "mar…"; a long title wraps to
@@ -1138,8 +1164,11 @@ function ArtifactDetail({ id, onChanged, onClose, onRequestMove, onMissing }) {
               view === 'preview' ? 'bg-gray-800 text-white' : 'text-gray-400 hover:text-white hover:bg-gray-800/50'
             }`}
           >
-            <Eye className="w-3 h-3" /> Preview
+            {isSite ? <Play className="w-3 h-3" /> : <Eye className="w-3 h-3" />} Preview
           </button>
+          {isSite && view === 'preview' && dirty && (
+            <span className="text-xs text-amber-300">Save to see your changes</span>
+          )}
           {dirty && (
             <div className="ml-auto flex items-center gap-2">
               <input
@@ -1166,7 +1195,13 @@ function ArtifactDetail({ id, onChanged, onClose, onRequestMove, onMissing }) {
       <div className="flex-1 overflow-hidden flex">
         <div className="flex-1 overflow-y-auto">
           {isText ? (
-            view === 'preview' && previewSupported ? (
+            view === 'preview' && isSite ? (
+              <SiteFrame projectId={artifact.project_id} path={artifact.path}
+                         reloadKey={artifact.current_version_id}
+                         onOpenPath={setFullPreview}
+                         onExpand={() => setFullPreview(artifact.path)}
+                         className="h-full" />
+            ) : view === 'preview' && previewSupported ? (
               <PreviewBody artifact={artifact} preview={preview} />
             ) : (
               <CoreEditor

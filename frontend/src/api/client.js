@@ -182,6 +182,8 @@ export const artifactsApi = {
     return `${BASE_URL}/api/artifacts/${id}/raw`
   },
   preview: (id) => api.get(`/api/artifacts/${id}/preview`),
+  sitePreview: (projectId, path) =>
+    api.get('/api/artifacts/site-preview', { params: { project_id: projectId, path } }),
   create: ({ project_id, path, content, content_type = 'text/markdown', title, tags, source }) =>
     api.post('/api/artifacts', { project_id, path, content, content_type, title, tags, source }),
   upload: (file, { project_id = 'default', path, title, tags } = {}) => {
