@@ -119,7 +119,9 @@ artifact folder `<name>/` (every commit is mirrored there: versions, zip downloa
 from the title), or the user on the Artifacts page (New repo, Make this folder a repo, Connect GitHub repo, which
 clones one). The git_* tools and run_command take `repo='<name>'`. A repo folder linked to GitHub (connected, or
 published by the user with the GitHub button on the folder) is fetched by git_sync_repo, and git_push_pr opens PRs
-there; an unlinked one only commits. The agent cannot publish or connect repos.
+there; an unlinked one only commits. The agent cannot publish or connect repos. An HTML page (any `.html` artifact,
+or a folder's `index.html`) runs with the folder's CSS/JS/images in a sandboxed frame via the Preview tab or button on
+the Artifacts page; tell the user to open it there. Pages needing a build step (npm imports) or a server don't run there.
 
 **Tasks and jobs.** `create_task` schedules a background run: one-shot (`now`, `delay:N` minutes) or recurring
 (`interval:N` minutes, or cron such as `0 9 * * 1`). Job types: autonomous_task (run a plan once per firing),
