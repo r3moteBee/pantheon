@@ -2,7 +2,7 @@ import React, { Suspense, lazy, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
-  MessageSquare, Brain, ListTodo, Github, FolderOpen, Settings,
+  MessageSquare, Brain, ListTodo, FolderOpen, Settings,
   ChevronDown, Check,
 } from 'lucide-react'
 import Chat from './Chat'
@@ -11,7 +11,6 @@ import TabStrip from './TabStrip'
 // Lazy so d3 / CodeMirror stay out of the /chat landing chunk.
 const MemoryPage = lazy(() => import('../pages/MemoryPage'))
 const ArtifactsPage = lazy(() => import('../pages/ArtifactsPage'))
-import RepoBindingPanel from './chat-tabs/RepoBindingPanel'
 import ProjectTasksPanel from './chat-tabs/ProjectTasksPanel'
 import ProjectSettingsPanel from './chat-tabs/ProjectSettingsPanel'
 import { useStore } from '../store'
@@ -22,7 +21,6 @@ export const TABS = [
   { id: 'chat',       label: 'Chat',       icon: MessageSquare },
   { id: 'memory',     label: 'Memory',     icon: Brain },
   { id: 'artifacts',  label: 'Artifacts',  icon: FolderOpen },
-  { id: 'repository', label: 'Repository', icon: Github },
   { id: 'tasks',      label: 'Tasks',      icon: ListTodo },
   { id: 'settings',   label: 'Project Settings', icon: Settings },
 ]
@@ -43,7 +41,8 @@ const conversationTitle = (messages) => {
 
 export default function ChatTabs() {
   const [params, setParams] = useSearchParams()
-  const rawTab = params.get('tab') || 'chat'
+  // The old Repository tab is now part of Artifacts (repo folders).
+  const rawTab = params.get('tab') === 'repository' ? 'artifacts' : (params.get('tab') || 'chat')
   const tab = TAB_IDS.includes(rawTab) ? rawTab : 'chat'
   const activeProject = useStore((s) => s.activeProject)
   const projectId = activeProject?.id || 'default'
@@ -102,7 +101,6 @@ export default function ChatTabs() {
               ?id=<artifact> deep links work here. */}
           {tab === 'artifacts'  && <ArtifactsPage />}
         </Suspense>
-        {tab === 'repository' && <RepoBindingPanel projectId={projectId} />}
         {tab === 'tasks'      && <ProjectTasksPanel projectId={projectId} />}
         {tab === 'settings'   && <ProjectSettingsPanel projectId={projectId} />}
       </div>

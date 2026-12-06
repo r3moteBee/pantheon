@@ -201,10 +201,10 @@ def build_system_prompt(
             "only for a path on disk or a repo checkout the user means.\n"
         )
 
-    # Repo work protocol — only when the project actually has a bound repo,
-    # so ordinary chat sessions don't pay the prompt tokens. Exists because
-    # an agent once "merged" branches by rewriting files from memory and
-    # wrote commit messages claiming merges that never ran.
+    # Repo work protocol — only when the project has repo folders (or a
+    # GitHub-linked one), so ordinary chat sessions don't pay the prompt
+    # tokens. Exists because an agent once "merged" branches by rewriting files
+    # from memory and wrote commit messages claiming merges that never ran.
     repo_section = ""
     _repo_spec = None
     if project_id:
@@ -213,10 +213,16 @@ def build_system_prompt(
             _repo_spec = get_project_repo_for_tools(project_id)
         except Exception:
             _repo_spec = None
+        try:
+            from integrations.local_repos import linked_repos, names as _local_names
+            _local = _local_names(project_id)
+            _linked = dict(linked_repos(project_id))
+        except Exception:
+            _local, _linked = [], {}
         if _repo_spec and not host_exec:
             repo_section = (
                 f"\n\n## Repository\n"
-                f"This project is bound to GitHub repo "
+                f"This project works on GitHub repo "
                 f"`{_repo_spec['owner']}/{_repo_spec['repo']}` (default branch "
                 f"`{_repo_spec['default_branch']}`). Local git and shell tools "
                 "are not available in this context — use the `github` tool to "
@@ -224,51 +230,24 @@ def build_system_prompt(
                 "are a coding task (create_task job_type=\"coding_task\"), "
                 "which only the web chat can start.\n"
             )
-        elif _repo_spec:
+        elif _local and host_exec:
+            listed = ", ".join(
+                f"{n} (linked to GitHub {_linked[n]['owner']}/{_linked[n]['repo']}: branch + git_push_pr)"
+                if n in _linked else n for n in _local)
             repo_section = (
-                f"\n\n## Repository work protocol\n"
-                f"This project is bound to GitHub repo "
-                f"`{_repo_spec['owner']}/{_repo_spec['repo']}` (default branch "
-                f"`{_repo_spec['default_branch']}`).\n"
-                "- Start local repo work with `git_sync_repo` — it clones/"
-                "updates the checkout and fetches all remote branches.\n"
-                "- Merge branches ONLY with `git_merge`. Never simulate a "
-                "merge by copying file contents between branches or "
-                "rewriting files from memory.\n"
-                "- On merge conflicts, edit only the conflicted regions "
-                "(between the <<<<<<< and >>>>>>> markers) in the files "
-                "git_merge lists, leave everything else untouched, then "
-                "`git_commit` to conclude the merge.\n"
-                "- VALIDATE before every commit: run the repo's compiler/"
-                "linter/tests via `run_command` (e.g. `npx tsc --noEmit`, "
-                "`pytest`, `npm test`) and confirm it passes.\n"
-                "- NEVER pass `--no-verify` to git commit. The checkout's "
-                "pre-commit hook (installed by git_sync_repo) rejects "
-                "unresolved conflict markers — if it fires, fix the "
-                "conflict, don't bypass the hook.\n"
-                "- Report only what tool outputs confirm. git_commit and "
-                "git_merge name the branch they acted on — if it doesn't "
-                "match your intent, stop and correct course instead of "
-                "narrating success.\n"
-            )
-
-    # Local repos (code kept in Pantheon, integrations/local_repos): only
-    # where the git/shell tools exist and no GitHub repo is bound.
-    if project_id and host_exec and not _repo_spec:
-        try:
-            from integrations.local_repos import names as _local_names
-            _local = _local_names(project_id)
-        except Exception:
-            _local = []
-        if _local:
-            repo_section = (
-                "\n\n## Local code repos\n"
-                f"Code kept in Pantheon: {', '.join(_local)} (git repos at `repos/local/<name>/` in the "
-                "workspace; every commit is mirrored to artifacts `<name>/`). Work in one with "
-                "`git_sync_repo(repo=…)`, `write_file('repos/local/<name>/<path>')`, `run_command(repo=…)` and "
-                "`git_commit(repo=…)`; merge only with `git_merge`; validate with run_command before "
-                "committing. A new coding project is `git_sync_repo(repo='<NewName>')` or a coding_task "
-                "with repo_name.\n"
+                "\n\n## Repo folders\n"
+                f"Code kept in this project: {listed}. Each is a git repo at `repos/local/<name>/` in the "
+                "workspace, mirrored to the artifact folder `<name>/` on every commit. A new coding project is "
+                "`git_sync_repo(repo='<NewName>')` or a coding_task with repo_name.\n"
+                "- Start with `git_sync_repo(repo=…)` (fetches a linked repo). Write files with "
+                "`write_file('repos/local/<name>/<path>')`; pass the same `repo` to run_command and git_*.\n"
+                "- Merge branches ONLY with `git_merge`. Never simulate a merge by copying file contents "
+                "between branches or rewriting files from memory. On conflicts, edit only the conflicted "
+                "regions git_merge lists, then `git_commit`.\n"
+                "- VALIDATE before every commit: run the compiler/linter/tests via `run_command` and confirm "
+                "it passes. NEVER pass `--no-verify`: the pre-commit hook rejects unresolved conflict markers.\n"
+                "- Report only what tool outputs confirm. git_commit and git_merge name the branch they acted "
+                "on — if it doesn't match your intent, stop and correct course.\n"
             )
 
     # Static: the per-turn memories and time go in the user message

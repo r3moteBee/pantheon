@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { X, Github, AlertTriangle, ExternalLink, Loader } from 'lucide-react'
-import { connectionsApi, projectRepoApi, githubPushApi } from '../api/client'
+import { connectionsApi, githubPushApi } from '../api/client'
 
 /**
  * Push a folder (pathPrefix) or selected artifacts (artifactIds) to GitHub
  * as one commit (api/github_push.py). Default: a new branch + pull request.
+ * A one-off copy: for a folder with history and a lasting link, make it a
+ * repo folder and publish it (RepoFolders.jsx).
  *
  * Props: projectId, pathPrefix?, artifactIds?, label, onClose
  */
@@ -12,7 +14,6 @@ export default function PushToGitHubModal({ projectId, pathPrefix, artifactIds, 
   const name = (label || 'artifacts').split('/').filter(Boolean).pop() || 'artifacts'
   const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')
   const [connections, setConnections] = useState([])
-  const [binding, setBinding] = useState(null)
   const [connId, setConnId] = useState('')
   const [repos, setRepos] = useState(null)
   const [repoChoice, setRepoChoice] = useState('')        // 'owner/repo' | '__new__'
@@ -39,12 +40,10 @@ export default function PushToGitHubModal({ projectId, pathPrefix, artifactIds, 
   useEffect(() => {
     (async () => {
       try {
-        const [c, b] = await Promise.all([connectionsApi.list(), projectRepoApi.get(projectId)])
+        const c = await connectionsApi.list()
         const conns = c.data?.connections || []
-        const bound = b.data?.binding || null
-        setConnections(conns); setBinding(bound)
-        setConnId(bound?.connection_id || conns[0]?.id || '')
-        if (bound) setRepoChoice(`${bound.owner}/${bound.repo}`)
+        setConnections(conns)
+        setConnId(conns[0]?.id || '')
       } catch (e) { setError(e.message) }
       if (pathPrefix) {
         try { setStatus((await githubPushApi.pushes(projectId, pathPrefix)).data) } catch { /* optional */ }
@@ -61,8 +60,7 @@ export default function PushToGitHubModal({ projectId, pathPrefix, artifactIds, 
   }, [connId])
 
   const repoInfo = useMemo(() => (repos || []).find((r) => r.full_name === repoChoice), [repos, repoChoice])
-  const defaultBranch = repoInfo?.default_branch || (binding && `${binding.owner}/${binding.repo}` === repoChoice
-    ? binding.default_branch : 'main')
+  const defaultBranch = repoInfo?.default_branch || 'main'
   const lastRepos = useMemo(() => [...new Set((status?.items || [])
     .map((i) => i.last_push && `${i.last_push.repo}@${i.last_push.branch}`).filter(Boolean))], [status])
 
@@ -141,7 +139,7 @@ export default function PushToGitHubModal({ projectId, pathPrefix, artifactIds, 
                   <option value="">{repos === null ? 'Loading repositories…' : 'Choose a repository'}</option>
                   <option value="__new__">+ Create a new repository</option>
                   {(repos || []).map((r) => <option key={r.full_name} value={r.full_name}>
-                    {r.full_name}{r.private ? ' (private)' : ''}{binding && `${binding.owner}/${binding.repo}` === r.full_name ? ' — this project' : ''}
+                    {r.full_name}{r.private ? ' (private)' : ''}
                   </option>)}
                 </select>
               </label>

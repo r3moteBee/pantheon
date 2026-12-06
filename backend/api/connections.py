@@ -148,13 +148,6 @@ class CreateGitHubConnectionRequest(BaseModel):
     default_branch: str | None = None
 
 
-class BindRepoRequest(BaseModel):
-    connection_id: str
-    owner: str
-    repo: str
-    default_branch: str | None = None
-
-
 # ── Connection endpoints ─────────────────────────────────────────────────────
 
 @router.post("/connections/github")
@@ -318,55 +311,11 @@ async def list_connection_branches(
     return {"branches": branches}
 
 
-# ── Project repo binding ─────────────────────────────────────────────────────
-
-@router.get("/projects/{project_id}/repo")
-async def get_project_repo(project_id: str) -> dict[str, Any]:
-    binding = get_project_binding(project_id)
-    if not binding:
-        return {"project_id": project_id, "binding": None}
-    return {"project_id": project_id, "binding": binding}
-
-
-@router.post("/projects/{project_id}/repo")
-async def bind_project_repo(project_id: str, req: BindRepoRequest) -> dict[str, Any]:
-    # Verify the connection exists
-    with _connect() as conn:
-        conn_row = conn.execute(
-            "SELECT * FROM github_connections WHERE id = ?", (req.connection_id,)
-        ).fetchone()
-    if not conn_row:
-        raise HTTPException(status_code=404, detail="connection not found")
-    default_branch = req.default_branch or "main"
-    # owner/repo become a workspace path (repos/<owner>__<repo>, which
-    # git_sync_repo(fresh=true) deletes) and GitHub API URLs.
-    from integrations.github import GitHubInvalidName, validate_owner, validate_ref_name, validate_repo_name
-    try:
-        validate_owner(req.owner)
-        validate_repo_name(req.repo)
-        validate_ref_name(default_branch, "default branch")
-    except GitHubInvalidName as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    now = datetime.now(timezone.utc).isoformat()
-    with _connect() as conn:
-        conn.execute(
-            """INSERT INTO project_repo_bindings
-               (project_id, connection_id, owner, repo, default_branch, bound_at)
-               VALUES (?,?,?,?,?,?)
-               ON CONFLICT(project_id) DO UPDATE SET
-                   connection_id=excluded.connection_id, owner=excluded.owner,
-                   repo=excluded.repo, default_branch=excluded.default_branch,
-                   bound_at=excluded.bound_at""",
-            (project_id, req.connection_id, req.owner, req.repo, default_branch, now),
-        )
-    return get_project_binding(project_id)
-
-
-@router.delete("/projects/{project_id}/repo")
-async def unbind_project_repo(project_id: str) -> dict[str, str]:
-    with _connect() as conn:
-        cur = conn.execute("DELETE FROM project_repo_bindings WHERE project_id = ?", (project_id,))
-    return {"status": "unbound" if cur.rowcount > 0 else "no_binding", "project_id": project_id}
+# ── Project repo binding (retired) ───────────────────────────────────────────
+# A project's GitHub repo is now a repo folder linked to it (integrations/
+# local_repos: Artifacts -> Connect GitHub repo / Publish). Old binding rows are
+# migrated to linked repo folders (local_repos.migrate_binding) at startup and
+# lazily by the tools; until then get_project_repo_for_tools still honours them.
 
 
 # ── Helpers used by agent tools and other modules ────────────────────────────
@@ -393,11 +342,17 @@ def get_project_binding(project_id: str) -> dict[str, Any] | None:
 
 
 def get_default_connection(project_id: str = "default") -> dict[str, Any] | None:
-    """Resolve which connection a project should use.
-    Prefers the explicit binding; falls back to legacy per-project connection."""
+    """Resolve which connection a project should use: its (not yet migrated)
+    binding, else its linked repo folder's connection, else a legacy
+    per-project connection."""
     binding = get_project_binding(project_id)
     if binding:
         return get_connection(binding["connection_id"])
+    spec = _linked_spec(project_id)
+    if spec and spec.get("connection_id"):
+        c = get_connection(spec["connection_id"])
+        if c:
+            return c
     with _connect() as conn:
         row = conn.execute(
             "SELECT * FROM github_connections WHERE project_id = ? AND status='active' "
@@ -415,10 +370,25 @@ def has_active_connection(project_id: str = "default") -> bool:
     return get_default_connection(project_id) is not None
 
 
+def _linked_spec(project_id: str) -> dict[str, Any] | None:
+    """The project's GitHub repo as a linked repo folder: only when exactly one
+    repo folder is linked (with several, tools must name one)."""
+    try:
+        from integrations.local_repos import linked_repos
+        linked = linked_repos(project_id)
+    except Exception:
+        return None
+    if len(linked) != 1:
+        return None
+    name, lk = linked[0]
+    return {"connection_id": lk["connection_id"], "owner": lk["owner"], "repo": lk["repo"],
+            "default_branch": lk["default_branch"], "local_repo": name}
+
+
 def get_project_repo_for_tools(project_id: str) -> dict[str, Any] | None:
-    """For agent tools: return {connection_id, owner, repo, default_branch}
-    or None if the project has no repo. Prefers explicit binding; falls
-    back to legacy per-project connection."""
+    """For agent tools: {connection_id, owner, repo, default_branch[, local_repo]}
+    or None. The project's single GitHub-linked repo folder; an old binding row
+    (until migrated) or a legacy per-project connection otherwise."""
     binding = get_project_binding(project_id)
     if binding:
         return {
@@ -427,6 +397,9 @@ def get_project_repo_for_tools(project_id: str) -> dict[str, Any] | None:
             "repo": binding["repo"],
             "default_branch": binding["default_branch"],
         }
+    spec = _linked_spec(project_id)
+    if spec:
+        return spec
     legacy = get_default_connection(project_id)
     if legacy and legacy.get("owner") and legacy.get("repo"):
         return {

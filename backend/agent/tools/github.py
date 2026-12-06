@@ -1,4 +1,4 @@
-"""GitHub API tools (github_*), via the project's bound repository."""
+"""GitHub API tools (github_*), on the project's GitHub-linked repo folder."""
 from __future__ import annotations
 
 from typing import Any
@@ -171,7 +171,7 @@ async def _tool_github_tools(ctx: ToolContext, tool_name: str, tool_args: dict[s
     effective_project = ctx.effective_project
     from api.connections import (
         get_connection, get_token, mark_used, mark_error,
-        get_project_repo_for_tools, get_project_binding,
+        get_project_repo_for_tools,
     )
     from integrations.github import GitHubClient, GitHubAuthError, GitHubError, GitHubForbidden, GitHubNotFound
     if tool_name == "github_list_connections":
@@ -185,23 +185,28 @@ async def _tool_github_tools(ctx: ToolContext, tool_name: str, tool_args: dict[s
             f"- id={r['id']} repo={r['full_name']} branch={r['default_branch']} status={r['status']}"
             for r in rows
         ]
-        binding = get_project_binding(effective_project)
+        spec = get_project_repo_for_tools(effective_project)
         bound_line = (
-            f"\nProject {effective_project} is bound to repo {binding['owner']}/{binding['repo']} "
-            f"(connection {binding['connection_id']})"
-        ) if binding else f"\nProject {effective_project} has no repo bound."
+            f"\nProject {effective_project} works on GitHub repo {spec['owner']}/{spec['repo']}"
+            + (f" (repo folder {spec['local_repo']})" if spec.get("local_repo") else "")
+        ) if spec else f"\nProject {effective_project} has no single GitHub-linked repo folder."
         return "GitHub connections:\n" + ("\n".join(items) if items else "(none)") + bound_line
 
-    # Resolve which repo this project should act on. The project's
-    # repo binding is authoritative for owner/repo; the connection
-    # only supplies the auth token. Agent-passed connection_id is
-    # ignored — single repo per project.
+    # Which repo this project acts on: its single GitHub-linked repo folder
+    # (api.connections.get_project_repo_for_tools); the connection only
+    # supplies the token. Agent-passed connection_id is ignored.
     spec = get_project_repo_for_tools(effective_project)
     if not spec:
+        from integrations.local_repos import linked_repos
+        linked = [n for n, _ in linked_repos(effective_project)]
+        if len(linked) > 1:
+            return (f"Project {effective_project} has several GitHub-linked repo folders ({', '.join(linked)}), "
+                    "so the github tool doesn't know which to use. Work in one with the git_* tools "
+                    "(repo='<name>'); git_push_pr opens the PR.")
         return (
-            f"No repo bound to project {effective_project}. Bind one "
-            f"on the Connections page (GitHub tab: add a token), then "
-            f"pick a repo in the chat's Repository tab."
+            f"Project {effective_project} has no repo folder linked to GitHub. The user connects one on the "
+            "Artifacts page (Connect GitHub repo), or publishes a repo folder with its GitHub button "
+            "(needs a token: Connections page, GitHub tab)."
         )
     conn_row = get_connection(spec["connection_id"])
     owner = spec["owner"]
@@ -395,7 +400,7 @@ SCHEMAS.append({
     "function": {
         "name": "github",
         "description": (
-            "GitHub API on the project's bound repo. Actions: read_file(path, ref?) · list_directory(path?, "
+            "GitHub API on the project's linked repo. Actions: read_file(path, ref?) · list_directory(path?, "
             "ref?) · list_branches(name_prefix?) · list_pulls(state?, head?, base?) · create_branch(new_branch, "
             "base_branch?) · delete_branch(branch) - not the default branch; web chat only · write_files(branch, "
             "message, files=[{path, content}]) - one commit, after create_branch · push_artifacts(folder, "

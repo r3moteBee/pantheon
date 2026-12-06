@@ -4,29 +4,17 @@ Payload shape:
     {
       "task_description": str,    # what to build / fix / change
       "coding_context": str,      # tech stack / file layout / conventions
-      "branch_name": str,         # optional explicit branch; else auto
-      "base_branch": str,         # optional override; else repo default
-      "local_repo": str,          # optional: work in this local repo (integrations/local_repos)
+      "branch_name": str,         # optional explicit branch; else auto (linked repos)
+      "base_branch": str,         # optional override; else the repo's default
+      "local_repo": str,          # optional repo folder name (create_task repo_name)
     }
 
-Local mode (``local_repo`` given, or the project has no GitHub repo bound):
-the agent works in a git repo kept in Pantheon at repos/local/<name>/
-(created if new; name from the title when not given). Leftover changes are
-committed when the agent stops, the repo is mirrored to artifacts
-<slug>/<name>/, and a PR is opened only if the repo was published to GitHub.
-
-Otherwise resolves the project's bound repo via api/connections.get_project_repo_for_tools.
-Builds an agent loop with:
-  * code_execute (sandbox)
-  * the github tool (read_file / list_directory,
-    create_branch / write_files / create_pr)
-A coding-specific system prompt that includes the supplied
-coding_context and the repo's owner/repo/branch.
-
-On completion: opens a PR (if files were changed), saves a one-page
-summary as a chat-export artifact, writes a memory note pointing at
-the PR, and returns:
-    {session_id, branch, files_changed, pr_url, artifact_id, summary}
+Works in a repo folder (integrations/local_repos: a git repo at
+repos/local/<name>/, shown in Artifacts): the named one, else the project's
+GitHub-linked one, else its only one, else a new one named from the title.
+Leftover changes are committed when the agent stops and the repo is mirrored
+to artifacts <slug>/<name>/. A GitHub-linked repo works on a branch and the
+agent opens a PR (git_push_pr); a purely local one commits on its branch.
 """
 from __future__ import annotations
 
@@ -56,142 +44,29 @@ async def handle_coding_task(ctx: JobContext) -> dict[str, Any]:
         return {"status": "skipped", "reason": "no task_description"}
 
     coding_context = pl.get("coding_context") or ""
-    desired_branch = pl.get("branch_name") or f"agent/{_slug(ctx.title or task)[:40]}-{ctx.job_id[:6]}"
     base_branch_override = pl.get("base_branch")
 
-    # Resolve repo binding for the project
-    await ctx.heartbeat(progress="Resolving repo binding…")
-    from api.connections import get_project_repo_for_tools, get_token, mark_used
-    local_name = (pl.get("local_repo") or "").strip()
-    spec = None if local_name else get_project_repo_for_tools(ctx.project_id)
-    if not spec:
-        from integrations.local_repos import suggest_name
-        return await _run_local(ctx, task, coding_context, local_name or suggest_name(ctx.title or task),
-                                pl.get("branch_name"), base_branch_override)
-    token = get_token(spec["connection_id"])
-    if not token:
-        return {"status": "failed",
-                "error": "Bound connection has no stored token."}
-    owner, repo = spec["owner"], spec["repo"]
-    base_branch = base_branch_override or spec["default_branch"] or "main"
+    await ctx.heartbeat(progress="Choosing the repo…")
+    from integrations import local_repos as lr
+    await lr.ensure_migrated(ctx.project_id)        # an old project binding becomes a repo folder
+    return await _run_local(ctx, task, coding_context, pl.get("local_repo") or default_repo(ctx.project_id, ctx.title or task),
+                            pl.get("branch_name"), base_branch_override)
 
-    # Build agent + memory
-    session_id = f"coding-{ctx.job_id[:8]}-{uuid.uuid4().hex[:6]}"
-    ctx.update_result({"session_id": session_id})
-    await ctx.heartbeat(progress="Loading memory + agent…")
 
-    from agent.core import AgentCore
-    from memory.manager import create_memory_manager
-    from models.provider import get_provider_for
-    provider = get_provider_for("code")
-    memory = create_memory_manager(
-        project_id=ctx.project_id, session_id=session_id, provider=provider,
-    )
-    from agent.tools import host_exec_allowed
-    agent = AgentCore(
-        provider=provider, memory_manager=memory,
-        project_id=ctx.project_id, session_id=session_id,
-        host_exec=host_exec_allowed("interactive"),
-    )
-
-    # Coding-specific system prompt — opinionated and concrete
-    checkout_rel = f"repos/{owner}__{repo}"
-    sys_extra = (
-        f"You are a background coding agent working on repository {owner}/{repo}.\n"
-        f"Base branch: {base_branch}\n"
-        f"Working branch: {desired_branch} (will be created if it does not exist)\n\n"
-        "Available tools: git_sync_repo (clone/update the repo locally), "
-        "run_command (shell in the checkout — deps, tests, linters), "
-        "git_create_branch, git_merge, git_status, git_commit, git_push_pr, "
-        "read_file/write_file (workspace files), plus the `github` API tool "
-        "(actions read_file, list_directory, write_files, create_pr) as a "
-        "fallback for trivial single-file edits.\n\n"
-        "PROCESS (local-first — work in a real checkout so you can run the tests):\n"
-        f"  1. git_sync_repo — clones {owner}/{repo} into the workspace at "
-        f"     '{checkout_rel}/'.\n"
-        f"  2. git_create_branch '{desired_branch}'.\n"
-        "  3. Explore and read code with run_command (ls/grep/cat execute "
-        f"     inside the checkout) or read_file('{checkout_rel}/<path>'). "
-        "     Don't guess at code you haven't read.\n"
-        f"  4. Edit files with write_file('{checkout_rel}/<path>', ...).\n"
-        "  5. TEST before committing: use run_command to install "
-        "     dependencies and run the repo's test suite (pytest, npm "
-        "     test, etc. — raise timeout_seconds for slow suites). Iterate "
-        "     until green. If the repo has no test suite, at minimum "
-        "     syntax-check / import-check every file you changed.\n"
-        "  6. git_commit per logical change (only the files you touched), "
-        f"     then git_push_pr to open a PR into {base_branch}. Title "
-        "     should be concise; body should summarize the change and the "
-        "     test results.\n"
-        "  7. Reply with a short summary of what you did, the test "
-        "     outcome, and the PR URL.\n"
-    )
-    if coding_context.strip():
-        sys_extra += f"\nPROJECT CONTEXT:\n{coding_context}\n"
-
-    full_prompt = (
-        f"{sys_extra}\n\n"
-        f"TASK:\n{task}\n"
-    )
-
-    await ctx.heartbeat(progress="Running coding agent loop…")
-    async with pinger_for(ctx, interval=30.0, max_quiet=AGENT_MAX_QUIET_SECONDS):
-        result_text = await agent.run_autonomous(full_prompt) or ""
-
-    if ctx.cancel_requested():
-        return {"status": "cancelled", "session_id": session_id,
-                "summary": (result_text or "")[:400]}
-
-    # Try to extract a PR URL the agent reported
-    pr_url = None
-    m = re.search(r"https?://github\.com/[^\s)\]]+/pull/\d+", result_text or "")
-    if m:
-        pr_url = m.group(0)
-    mark_used(spec["connection_id"])
-
-    # Save a summary artifact
-    await ctx.heartbeat(progress="Saving summary artifact…")
-    artifact_id = None
+def default_repo(project_id: str, title: str) -> str:
+    """The repo folder a coding task works in when none is named: the project's
+    GitHub-linked one (when there is exactly one), else its only repo folder,
+    else a new one named from the title."""
+    from integrations import local_repos as lr
+    from api.connections import get_project_repo_for_tools
     try:
-        from artifacts.store import get_store, project_slug
-        from artifacts import embedder
-        proj = project_slug(ctx.project_id)
-        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        body = (
-            f"# Coding task: {ctx.title or _slug(task)}\n\n"
-            f"_Job `{ctx.job_id[:8]}` on {today}_\n\n"
-            f"**Repo:** `{owner}/{repo}` · **Base:** `{base_branch}` · **Branch:** `{desired_branch}`\n\n"
-            f"## Task\n\n{task}\n\n"
-            + (f"## PR\n\n{pr_url}\n\n" if pr_url else "")
-            + f"## Agent summary\n\n{result_text or '(no summary returned)'}\n"
-        )
-        a = get_store().create(
-            project_id=ctx.project_id,
-            path=f"{proj}/coding/{today}-{_slug(ctx.title or task)}.md",
-            content=body,
-            content_type="text/markdown",
-            title=f"Coding: {ctx.title or _slug(task)}",
-            tags=["coding-task"] + (["pr-opened"] if pr_url else []),
-            source={"kind": "coding_task", "job_id": ctx.job_id,
-                    "owner": owner, "repo": repo, "branch": desired_branch,
-                    "pr_url": pr_url},
-            edited_by=f"job:{ctx.job_id[:8]}",
-        )
-        artifact_id = a["id"]
-        embedder.schedule_embed(artifact_id, ctx.project_id, immediate=True)
-    except Exception as e:
-        logger.exception("coding_task: artifact save failed: %s", e)
-
-    return {
-        "status": "ok",
-        "session_id": session_id,
-        "owner": owner, "repo": repo,
-        "branch": desired_branch,
-        "base_branch": base_branch,
-        "pr_url": pr_url,
-        "artifact_id": artifact_id,
-        "summary": (result_text or "")[:1500],
-    }
+        spec = get_project_repo_for_tools(project_id)
+    except Exception:
+        spec = None
+    if spec and spec.get("local_repo"):
+        return spec["local_repo"]
+    names = lr.names(project_id)
+    return names[0] if len(names) == 1 else lr.suggest_name(title)
 
 
 async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
@@ -245,7 +120,7 @@ async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
                      f"{linked['owner']}/{linked['repo']}.")
     else:
         steps.append("Do not try to push: this repo has no GitHub remote (the user can publish it later "
-                     "from the Repository tab).")
+                     "with the GitHub button on its Artifacts folder).")
     steps.append("Reply with a short summary: what you built, the files, how to run it, and the test outcome.")
     sys_extra = (
         f"You are a background coding agent. The code lives in local repo {name}, kept in Pantheon: a git "

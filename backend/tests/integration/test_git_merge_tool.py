@@ -108,19 +108,20 @@ async def test_git_merge_unknown_ref(repo):
     assert "git_sync_repo" in res
 
 
-def test_repo_protocol_in_prompt_when_bound():
+def test_repo_protocol_in_prompt_with_repo_folders():
     from agent.prompts import build_system_prompt
-    spec = {"connection_id": "c", "owner": "octo", "repo": "demo",
-            "default_branch": "main"}
-    with patch("api.connections.get_project_repo_for_tools", return_value=spec):
+    link = {"connection_id": "c", "owner": "octo", "repo": "demo", "default_branch": "main"}
+    with patch("integrations.local_repos.names", return_value=["demo", "Notes"]), \
+         patch("integrations.local_repos.linked_repos", return_value=[("demo", link)]):
         prompt = build_system_prompt(project_id="p1")
-    assert "Repository work protocol" in prompt
-    assert "octo/demo" in prompt
+    assert "## Repo folders" in prompt
+    assert "demo (linked to GitHub octo/demo" in prompt and "Notes" in prompt
     assert "git_merge" in prompt
 
 
 def test_repo_protocol_absent_without_binding():
     from agent.prompts import build_system_prompt
-    with patch("api.connections.get_project_repo_for_tools", return_value=None):
+    with patch("api.connections.get_project_repo_for_tools", return_value=None), \
+         patch("integrations.local_repos.names", return_value=[]):
         prompt = build_system_prompt(project_id="p1")
-    assert "Repository work protocol" not in prompt
+    assert "## Repo folders" not in prompt

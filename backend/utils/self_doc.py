@@ -113,19 +113,19 @@ indexed for recall, on the Artifacts page, downloadable as a zip, buildable with
 workspace is the project's scratch folder on disk (code_execute / run_command files, downloads, git checkouts): not on
 the Artifacts page, indexed only with `index(target='workspace')`.
 
-**Code.** Coding projects live either in the project's bound GitHub repo or in local repos kept in Pantheon: git
-repositories at workspace `repos/local/<name>/`, created by `git_sync_repo(repo='<name>')` or a coding_task (repo_name;
-the default when no repo is bound, named from the title). The git_* tools and run_command take `repo='<name>'`; every
-commit is mirrored to the artifact folder `<name>/` (versions, zip download, run_build). A local repo has no remote
-until the user publishes it from the chat's Repository tab (pushes the whole history to GitHub and links it); after
-that git_push_pr(repo=...) opens PRs there. The agent cannot publish.
+**Code.** Coding projects live in repo folders: git repositories at workspace `repos/local/<name>/`, shown as the
+artifact folder `<name>/` (every commit is mirrored there: versions, zip download, run_build). They are created by
+`git_sync_repo(repo='<name>')`, a coding_task (repo_name; else the project's linked or only repo folder, else named
+from the title), or the user on the Artifacts page (New repo, Make this folder a repo, Connect GitHub repo, which
+clones one). The git_* tools and run_command take `repo='<name>'`. A repo folder linked to GitHub (connected, or
+published by the user with the GitHub button on the folder) is fetched by git_sync_repo, and git_push_pr opens PRs
+there; an unlinked one only commits. The agent cannot publish or connect repos.
 
 **Tasks and jobs.** `create_task` schedules a background run: one-shot (`now`, `delay:N` minutes) or recurring
 (`interval:N` minutes, or cron such as `0 9 * * 1`). Job types: autonomous_task (run a plan once per firing),
 iteration_loop (execute/review turns, each saved as artifact `iteration/<job id, 8 chars>/turn-01.md`...),
-research_batch (one sourced note per item for surveys of many items, then a summary), coding_task (edits the project's
-bound GitHub repo and opens a PR, or works in a local repo kept in Pantheon - see Code below; web chat only, starts
-at once). Approval: for a schedule, show the user a numbered
+research_batch (one sourced note per item for surveys of many items, then a summary), coding_task (writes code in a repo folder and,
+when it is linked to GitHub, opens a PR - see Code below; web chat only, starts at once). Approval: for a schedule, show the user a numbered
 plan first and call create_task with skip_review=true only after they approve it in this chat; any task created without
 that approval (and every task created outside the web chat) waits PAUSED as a proposal until the user approves it in
 the chat's Tasks tab. When a run finishes, a completion notice is posted into the chat that scheduled it and the run
@@ -149,8 +149,9 @@ model that answered is shown under each reply. The user pins one with `/model <a
 (also listed in the chat's / menu; a Mode chip above the input shows the pin, its x returns to auto); routes are set
 in Settings -> LLMs.
 
-**GitHub.** Needs a personal access token (Connections page -> GitHub) and a repo bound to the project (the chat's
-Repository tab). Then the `github` tool reads the repo, and `github(action="push_artifacts")` commits an artifact folder
+**GitHub.** Needs a personal access token (Connections page -> GitHub) and a repo folder linked to a GitHub repo
+(Artifacts page: Connect GitHub repo, or publish a repo folder). With exactly one linked repo folder the `github` tool
+reads that repo, and `github(action="push_artifacts")` commits an artifact folder
 to a new branch and opens a pull request (web chat only); the Artifacts page has a Push to GitHub button too. Merging
 PRs and deleting branches need the web chat; messaging-app chats can only read the repo.
 
@@ -212,8 +213,8 @@ def _context_section(project_id: str | None, interactive: bool, host_exec: bool,
         except Exception:
             repo = None
     if repo:
-        lines.append(f"- GitHub: this project is bound to `{repo['owner']}/{repo['repo']}` (default branch "
-                     f"`{repo['default_branch']}`).")
+        lines.append(f"- GitHub: repo folder `{repo.get('local_repo') or repo['repo']}` is linked to "
+                     f"`{repo['owner']}/{repo['repo']}` (default branch `{repo['default_branch']}`).")
     else:
         n_conn = 0
         try:
@@ -228,11 +229,12 @@ def _context_section(project_id: str | None, interactive: bool, host_exec: bool,
         except Exception:
             _local = []
         if _local:
-            lines.append(f"- Local repos (code kept in Pantheon): {', '.join(_local)}.")
-        lines.append("- GitHub: no repo is bound to this project" + (
-            f" ({n_conn} GitHub connection(s) exist; bind one in the chat's Repository tab)." if n_conn else
+            lines.append(f"- Repo folders (code kept in Pantheon): {', '.join(_local)}.")
+        lines.append("- GitHub: no single repo folder here is linked to GitHub" + (
+            f" ({n_conn} GitHub connection(s) exist; the user connects or publishes a repo on the Artifacts page)."
+            if n_conn else
             " and no GitHub connection is configured, so nothing can be pushed until the user adds a token "
-            "(Connections page -> GitHub) and binds a repo."))
+            "(Connections page -> GitHub)."))
     return "\n".join(lines), builder_on
 
 

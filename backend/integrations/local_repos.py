@@ -6,7 +6,7 @@ in it exactly like in a GitHub checkout, and every commit is mirrored into the
 artifact store under ``<project slug>/<name>/`` (``sync_to_artifacts``), so the
 code shows on the Artifacts page with version history, downloads as a zip and
 can be built with run_build. Nothing leaves the instance until the user
-publishes the repo to GitHub (``publish``, Repository tab), which pushes the
+publishes the repo to GitHub (``publish``, the GitHub button on its Artifacts folder), which pushes the
 whole history and links the repo to that GitHub repository; from then on
 ``git_push_pr(repo=...)`` opens PRs there.
 
@@ -146,6 +146,45 @@ async def link(d: Path) -> dict[str, str] | None:
             "default_branch": await _config(d, "pantheon.defaultBranch") or "main"}
 
 
+def link_sync(d: Path) -> dict[str, str] | None:
+    """link() for synchronous callers (api.connections.get_project_repo_for_tools)."""
+    import subprocess
+    try:
+        out = subprocess.run(["git", "config", "--get-regexp", r"^pantheon\."], cwd=d, capture_output=True,
+                             text=True, timeout=10).stdout
+    except Exception:
+        return None
+    cfg = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+    remote = cfg.get("pantheon.remote", "")
+    if "/" not in remote:
+        return None
+    owner, repo = remote.split("/", 1)
+    return {"owner": owner, "repo": repo, "connection_id": cfg.get("pantheon.connection", ""),
+            "default_branch": cfg.get("pantheon.defaultbranch") or cfg.get("pantheon.defaultBranch") or "main"}
+
+
+def linked_repos(project_id: str | None) -> list[tuple[str, dict[str, str]]]:
+    """(name, link) for every local repo linked to GitHub. Never raises."""
+    out = []
+    for n in names(project_id):
+        try:
+            lk = link_sync(local_root(project_id) / n)
+        except Exception:
+            lk = None
+        if lk:
+            out.append((n, lk))
+    return out
+
+
+async def _write_link(d: Path, *, connection_id: str, owner: str, repo: str, default_branch: str) -> None:
+    await _git_ok(["config", "pantheon.remote", f"{owner}/{repo}"], d)
+    await _git_ok(["config", "pantheon.connection", connection_id], d)
+    await _git_ok(["config", "pantheon.defaultBranch", default_branch], d)
+    url = remote_url(owner, repo)
+    code, _, _ = await _git(["remote", "get-url", "origin"], d)
+    await _git_ok(["remote", "set-url" if code == 0 else "add", "origin", url], d)
+
+
 async def info(project_id: str | None, name: str) -> dict[str, Any]:
     d = repo_dir(project_id, name)
     if not (d / ".git").is_dir():
@@ -261,15 +300,22 @@ async def sync_to_artifacts(project_id: str | None, name: str, *, edited_by: str
         keep.add(apath)
         existing = store.get_by_path(project, apath)
         sha = hashlib.sha256(data).hexdigest()
+        src = {"kind": _SOURCE_KIND, "repo": d.name, "commit": stats["head"]}
+        # The folder is the repo: files already there (made before it became a
+        # repo, or pushed from it) are adopted, so deleting them in git removes them.
+        owned = existing and (existing.get("source") or {}).get("kind") == _SOURCE_KIND
         if existing and existing.get("sha256") == sha:
+            if not owned:
+                store.set_source(existing["id"], src)
             stats["unchanged"] += 1
             continue
         ctype = _content_type(path, data)
-        src = {"kind": _SOURCE_KIND, "repo": d.name, "commit": stats["head"]}
         try:
             if existing:
                 store.update(existing["id"], content=data, edited_by=edited_by,
                              edit_summary=f"{d.name} @ {stats['head']}")
+                if not owned:
+                    store.set_source(existing["id"], src)
                 stats["updated"] += 1
             else:
                 store.create(project_id=project, path=apath, content=data, content_type=ctype,
@@ -390,11 +436,7 @@ async def publish(project_id: str | None, name: str, *, connection_id: str, owne
                                     base=default, body=f"Local repo `{d.name}` published from Pantheon.")
         result.update({"mode": mode, "branch": branch, "pr_url": pr.get("html_url"),
                        "pr_number": pr.get("number")})
-    await _git_ok(["config", "pantheon.remote", f"{owner}/{repo}"], d)
-    await _git_ok(["config", "pantheon.connection", connection_id], d)
-    await _git_ok(["config", "pantheon.defaultBranch", default], d)
-    code, _, _ = await _git(["remote", "get-url", "origin"], d)
-    await _git_ok(["remote", "set-url" if code == 0 else "add", "origin", url], d)
+    await _write_link(d, connection_id=connection_id, owner=owner, repo=repo, default_branch=default)
     await _git(["fetch", "-q", "origin"], d, env)
     return result
 
@@ -406,3 +448,203 @@ async def unlink(project_id: str | None, name: str) -> None:
     for key in ("pantheon.remote", "pantheon.connection", "pantheon.defaultBranch"):
         await _git(["config", "--unset", key], d)
     await _git(["remote", "remove", "origin"], d)
+
+
+# ── connect (clone) / pull / adopt a folder ─────────────────────────────────
+
+async def clone(project_id: str | None, name: str, *, connection_id: str, owner: str, repo: str,
+                token: str | None) -> dict[str, Any]:
+    """Clone a GitHub repo into a new local repo folder, linked to it, and mirror it to artifacts."""
+    from integrations.github import GitHubClient, validate_owner, validate_repo_name
+    validate_owner(owner)
+    validate_repo_name(repo)
+    d = repo_dir(project_id, name)
+    if d.exists():
+        raise LocalRepoError(f"A local repo or folder named {d.name!r} already exists in this project.")
+    default = "main"
+    if token:
+        try:
+            default = (await GitHubClient(token).get_repo(owner, repo)).get("default_branch") or "main"
+        except Exception as e:
+            raise LocalRepoError(f"Could not read {owner}/{repo} on GitHub: {e}")
+    env = _ws._git_auth_env(token)
+    d.parent.mkdir(parents=True, exist_ok=True)
+    code, out, err = await _git(["clone", "-q", remote_url(owner, repo), str(d)], d.parent, env)
+    if code != 0:
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
+        msg = (err or out).replace(token, "********") if token else (err or out)
+        raise LocalRepoError(f"Clone of {owner}/{repo} failed: {msg}")
+    await _finish_import(d, connection_id=connection_id, owner=owner, repo=repo, default_branch=default)
+    stats = await sync_to_artifacts(project_id, d.name, edited_by="user")
+    return {"name": d.name, "mirror": mirror_summary(stats)}
+
+
+async def _finish_import(d: Path, *, connection_id: str, owner: str, repo: str, default_branch: str) -> None:
+    await _git_ok(["config", "user.email", "agent@pantheon.local"], d)
+    await _git_ok(["config", "user.name", "Pantheon Agent"], d)
+    _ws._scrub_git_config(d)
+    _ws._install_precommit_hook(d)
+    await _write_link(d, connection_id=connection_id, owner=owner, repo=repo, default_branch=default_branch)
+    code, _, _ = await _git(["rev-parse", "--verify", "-q", "HEAD"], d)
+    if code != 0:                                   # empty GitHub repo: give it a first commit
+        await _git_ok(["checkout", "-q", "-b", default_branch], d)
+        await _git_ok([*_AUTHOR, "commit", "-q", "--allow-empty", "-m", f"Create {d.name}"], d)
+
+
+async def pull(project_id: str | None, name: str, token: str | None) -> dict[str, Any]:
+    """Fetch the linked GitHub repo and fast-forward the current branch, then re-mirror."""
+    d = repo_dir(project_id, name)
+    if not (d / ".git").is_dir():
+        raise LocalRepoError(f"No local repo named {name!r} in this project.")
+    lk = await link(d)
+    if not lk:
+        raise LocalRepoError(f"{d.name} is not linked to GitHub.")
+    env = _ws._git_auth_env(token)
+    code, out, err = await _git(["fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*"], d, env)
+    if code != 0:
+        msg = (err or out).replace(token, "********") if token else (err or out)
+        raise LocalRepoError(f"Fetch from {lk['owner']}/{lk['repo']} failed: {msg}")
+    _, branch, _ = await _git(["branch", "--show-current"], d)
+    branch = branch.strip()
+    note = ""
+    if branch and (await _git(["rev-parse", "--verify", "-q", f"origin/{branch}"], d))[0] == 0:
+        code, out, err = await _git(["merge", "-q", "--ff-only", f"origin/{branch}"], d)
+        note = (f"{branch} is up to date with GitHub" if code == 0 else
+                f"{branch} has local commits that aren't on GitHub, so it was left as it is")
+    else:
+        note = f"{branch or 'HEAD'} has no matching branch on GitHub; fetched only"
+    stats = await sync_to_artifacts(project_id, d.name, edited_by="user")
+    return {"note": note, "mirror": mirror_summary(stats)}
+
+
+async def from_folder(project_id: str | None, name: str) -> dict[str, Any]:
+    """Make the top-level artifact folder <slug>/<name>/ a local repo: its files become the first commit."""
+    from artifacts.store import get_store
+    project = project_id or "default"
+    name = validate_name(name)
+    if exists(project, name):
+        raise LocalRepoError(f"{name} is already a repo.")
+    store = get_store()
+    prefix = artifact_prefix(project, name)
+    rows = [a for a in store.list(project_id=project, path_prefix=prefix, limit=MAX_MIRROR_FILES + 1)
+            if a["path"].startswith(prefix)]
+    if not rows:
+        raise LocalRepoError(f"No artifacts in {prefix}.")
+    if len(rows) > MAX_MIRROR_FILES:
+        raise LocalRepoError(f"{prefix} has more than {MAX_MIRROR_FILES} files.")
+    d, _ = await ensure(project, name)
+    for a in rows:
+        full = store.get(a["id"])
+        rel = full["path"][len(prefix):]
+        target = (d / rel).resolve()
+        if not is_within(target, d) or "/.git/" in f"/{rel}/":
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if full.get("content") is not None:
+            target.write_text(full["content"], encoding="utf-8")
+        elif full.get("blob_path"):
+            target.write_bytes(store._load_blob(full["blob_path"]))
+    await commit_all(d, f"Import {name} from Artifacts")
+    stats = await sync_to_artifacts(project, name, edited_by="user")
+    return {"name": name, "files": len(rows), "mirror": mirror_summary(stats)}
+
+
+# ── migration: project repo bindings -> linked repo folders ──────────────────
+
+_MIGRATE_LOCKS: dict[str, Any] = {}
+
+
+async def migrate_binding(project_id: str) -> str | None:
+    """Locked per project: startup and the lazy calls in the tools can overlap."""
+    import asyncio
+    lock = _MIGRATE_LOCKS.setdefault(project_id, asyncio.Lock())
+    async with lock:
+        return await _migrate_binding(project_id)
+
+
+async def _migrate_binding(project_id: str) -> str | None:
+    """Turn the project's old GitHub binding (api/connections project_repo_bindings)
+    into a linked local repo: the existing checkout repos/<owner>__<repo>/ is moved
+    if there is one, else the repo is cloned. The binding row is removed only once
+    that worked, so a failure (GitHub unreachable) is retried next time. Returns
+    the repo folder name, or None when there was nothing to migrate."""
+    import shutil
+    from api.connections import _connect, get_project_binding, get_token
+    b = get_project_binding(project_id)
+    if not b:
+        return None
+    owner, repo = b["owner"], b["repo"]
+    default = b.get("default_branch") or "main"
+    cands = [repo, f"{repo}-{owner}"]
+    name = None
+    for c in cands:
+        try:
+            c = validate_name(c[:63])
+        except LocalRepoError:
+            continue
+        d = repo_dir(project_id, c)
+        if (d / ".git").is_dir():
+            lk = link_sync(d)
+            if lk and (lk["owner"], lk["repo"]) == (owner, repo):
+                name = c                          # already migrated (crash before the row was deleted)
+                break
+            continue
+        if not d.exists():
+            name = c
+            break
+    if not name:
+        raise LocalRepoError(f"No free folder name for {owner}/{repo}.")
+    d = repo_dir(project_id, name)
+    if not (d / ".git").is_dir():
+        old = _ws._get_workspace_base(project_id) / "repos" / f"{owner}__{repo}"
+        if (old / ".git").is_dir() and not old.is_symlink():
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(d))
+            await _finish_import(d, connection_id=b["connection_id"], owner=owner, repo=repo, default_branch=default)
+        else:
+            token = get_token(b["connection_id"]) if b.get("connection_id") else None
+            env = _ws._git_auth_env(token)
+            d.parent.mkdir(parents=True, exist_ok=True)
+            code, out, err = await _git(["clone", "-q", remote_url(owner, repo), str(d)], d.parent, env)
+            if code != 0:
+                shutil.rmtree(d, ignore_errors=True)
+                msg = (err or out).replace(token, "********") if token else (err or out)
+                raise LocalRepoError(f"Clone of {owner}/{repo} failed: {msg}")
+            await _finish_import(d, connection_id=b["connection_id"], owner=owner, repo=repo, default_branch=default)
+    try:
+        await sync_to_artifacts(project_id, name, edited_by="migration")
+    except Exception:
+        logger.warning("migrate_binding: mirroring %s failed for project %s", name, project_id, exc_info=True)
+    with _connect() as conn:
+        conn.execute("DELETE FROM project_repo_bindings WHERE project_id = ?", (project_id,))
+    logger.info("Migrated repo binding %s/%s of project %s to repo folder %s", owner, repo, project_id, name)
+    return name
+
+
+async def ensure_migrated(project_id: str | None) -> None:
+    """migrate_binding for one project, never raising (tools call it lazily)."""
+    try:
+        await migrate_binding(project_id or "default")
+    except Exception:
+        logger.warning("repo binding migration failed for %s (will retry)", project_id, exc_info=True)
+
+
+async def migrate_all() -> list[str]:
+    """Migrate every project's binding (startup). Never raises."""
+    try:
+        from api.connections import _connect
+        with _connect() as conn:
+            pids = [r[0] for r in conn.execute("SELECT project_id FROM project_repo_bindings").fetchall()]
+    except Exception:
+        logger.warning("repo binding migration: could not list bindings", exc_info=True)
+        return []
+    done = []
+    for pid in pids:
+        try:
+            n = await migrate_binding(pid)
+            if n:
+                done.append(f"{pid}:{n}")
+        except Exception:
+            logger.warning("repo binding migration failed for %s (will retry)", pid, exc_info=True)
+    return done

@@ -1,4 +1,4 @@
-"""Local code repositories (integrations/local_repos.py) for the Repository tab.
+"""Repo folders (integrations/local_repos.py) for the Artifacts page.
 
 Routes (mounted under /api):
   GET    /projects/{project_id}/local-repos                    list
@@ -7,8 +7,12 @@ Routes (mounted under /api):
   POST   /projects/{project_id}/local-repos/{name}/sync        re-mirror HEAD into artifacts
   POST   /projects/{project_id}/local-repos/{name}/publish     push the history to GitHub and link it
   POST   /projects/{project_id}/local-repos/{name}/unlink      forget the GitHub link (repo stays)
+  POST   /projects/{project_id}/local-repos/{name}/pull        fetch + fast-forward a linked repo, re-mirror
+  POST   /projects/{project_id}/local-repos/clone              connect a GitHub repo: clone it as a linked repo folder
+  POST   /projects/{project_id}/local-repos/from-folder        make the artifact folder <slug>/<name>/ a repo
 
-Publishing is a person's action: the agent has no tool for it.
+Publishing and connecting are a person's actions: the agent has no tool for them.
+Old project repo bindings are migrated to linked repo folders when the list is read.
 """
 from __future__ import annotations
 
@@ -34,7 +38,9 @@ def _project(project_id: str) -> str:
 
 @router.get("/projects/{project_id}/local-repos")
 async def list_local_repos(project_id: str) -> dict[str, Any]:
-    return {"repos": await lr.list_repos(_project(project_id))}
+    pid = _project(project_id)
+    await lr.ensure_migrated(pid)
+    return {"repos": await lr.list_repos(pid)}
 
 
 class CreateLocalRepo(BaseModel):
@@ -125,3 +131,64 @@ async def unlink_local_repo(project_id: str, name: str) -> dict[str, Any]:
         return await lr.info(pid, name)
     except lr.LocalRepoError as e:
         raise HTTPException(404, str(e))
+
+
+def _token_for(connection_id: str) -> str:
+    from api.connections import get_connection, get_token
+    token = get_token(connection_id) if get_connection(connection_id) else None
+    if not token:
+        raise HTTPException(400, "GitHub connection not found or has no token; add one in Connections.")
+    return token
+
+
+class CloneRequest(BaseModel):
+    connection_id: str
+    owner: str
+    repo: str
+    name: str | None = None
+
+
+@router.post("/projects/{project_id}/local-repos/clone")
+async def clone_repo(project_id: str, req: CloneRequest) -> dict[str, Any]:
+    from api.connections import mark_used
+    pid = _project(project_id)
+    token = _token_for(req.connection_id)
+    try:
+        res = await lr.clone(pid, req.name or req.repo, connection_id=req.connection_id, owner=req.owner,
+                             repo=req.repo, token=token)
+    except (lr.LocalRepoError, ValueError) as e:
+        raise HTTPException(400, str(e).replace(token, "********"))
+    mark_used(req.connection_id)
+    return {**res, "info": await lr.info(pid, res["name"])}
+
+
+@router.post("/projects/{project_id}/local-repos/{name}/pull")
+async def pull_repo(project_id: str, name: str) -> dict[str, Any]:
+    pid = _project(project_id)
+    try:
+        d = lr.repo_dir(pid, name)
+        lk = await lr.link(d) if (d / ".git").is_dir() else None
+    except lr.LocalRepoError as e:
+        raise HTTPException(400, str(e))
+    if not lk:
+        raise HTTPException(400, f"{name} is not linked to GitHub.")
+    token = _token_for(lk["connection_id"]) if lk.get("connection_id") else None
+    try:
+        res = await lr.pull(pid, name, token)
+    except lr.LocalRepoError as e:
+        raise HTTPException(400, str(e))
+    return {**res, "info": await lr.info(pid, name)}
+
+
+class FromFolderRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=63)
+
+
+@router.post("/projects/{project_id}/local-repos/from-folder")
+async def repo_from_folder(project_id: str, req: FromFolderRequest) -> dict[str, Any]:
+    pid = _project(project_id)
+    try:
+        res = await lr.from_folder(pid, req.name)
+    except lr.LocalRepoError as e:
+        raise HTTPException(400, str(e))
+    return {**res, "info": await lr.info(pid, res["name"])}

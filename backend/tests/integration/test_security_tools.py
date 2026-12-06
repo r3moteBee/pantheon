@@ -449,7 +449,7 @@ async def test_git_tools_refuse_without_checkout(tmp_path, tool, args):
          patch("agent.tools.workspace._get_workspace_base", return_value=tmp_path), \
          patch("agent.tools.workspace._run_git_cmd", new_callable=AsyncMock) as run:
         out = await execute_tool(tool, args, None, project_id="p", host_exec=True)
-    assert "git_sync_repo first" in out
+    assert "has no repo yet" in out
     run.assert_not_called()
 
 
@@ -483,40 +483,22 @@ def test_repo_checkout_dir_rejects_bad_names(tmp_path, owner, repo):
 
 
 @pytest.mark.asyncio
-async def test_git_sync_fresh_with_bad_binding_deletes_nothing(tmp_path):
+async def test_bad_binding_migrates_nothing_and_deletes_nothing(tmp_path):
+    # An old binding row with path-like owner/repo must not become a folder outside repos/local/.
     victim = tmp_path / "keep"
     victim.mkdir()
-    spec = {"connection_id": "c1", "owner": "..", "repo": "..", "default_branch": "main"}
+    binding = {"connection_id": "c1", "owner": "..", "repo": "..", "default_branch": "main"}
+    spec = {k: binding[k] for k in ("connection_id", "owner", "repo", "default_branch")}
     with patch("agent.tools.workspace._get_workspace_base", return_value=tmp_path / "ws"), \
+         patch("api.connections.get_project_binding", return_value=binding), \
          patch("api.connections.get_project_repo_for_tools", return_value=spec), \
          patch("api.connections.get_token", return_value=None), \
          patch("agent.tools.workspace._run_git_cmd", new_callable=AsyncMock) as run:
         (tmp_path / "ws").mkdir()
-        out = await execute_tool("git_sync_repo", {"fresh": True}, None, project_id="p", host_exec=True)
-    assert "Invalid GitHub" in out
-    assert victim.exists()
+        out = await execute_tool("git_sync_repo", {}, None, project_id="p", host_exec=True)
+    assert "has no repo yet" in out
+    assert victim.exists() and not (tmp_path / "ws" / "repos").exists()
     run.assert_not_called()
-
-
-def test_bind_repo_validates_names():
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    import api.connections as conns
-    app = FastAPI()
-    app.include_router(conns.router, prefix="/api")
-    client = TestClient(app)
-    fake_cn = MagicMock()
-    fake_cn.__enter__.return_value.execute.return_value.fetchone.return_value = {"id": "c1"}
-    with patch.object(conns, "_connect", return_value=fake_cn), \
-         patch.object(conns, "get_project_binding", return_value={"ok": True}):
-        for owner, repo, branch in [("..", "x", "main"), ("o", "..", "main"), ("o", "a/b", "main"),
-                                    ("o", "r", "../x")]:
-            r = client.post("/api/projects/p1/repo", json={"connection_id": "c1", "owner": owner,
-                                                           "repo": repo, "default_branch": branch})
-            assert r.status_code == 400, (owner, repo, branch, r.text)
-        r = client.post("/api/projects/p1/repo", json={"connection_id": "c1", "owner": "octo",
-                                                       "repo": "my.repo_1", "default_branch": "main"})
-        assert r.status_code == 200, r.text
 
 
 # ── 9. legacy uploads/ inlining stays inside uploads/ ────────────────────────

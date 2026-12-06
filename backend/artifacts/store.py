@@ -452,6 +452,11 @@ class ArtifactStore:
                          (1 if pinned else 0, _now(), artifact_id))
         return self.get(artifact_id)
 
+    def set_source(self, artifact_id: str, source: dict[str, Any]) -> None:
+        """Replace an artifact's provenance (no new version: content is unchanged)."""
+        with self._connect() as conn:
+            conn.execute("UPDATE artifacts SET source = ? WHERE id = ?", (json.dumps(source), artifact_id))
+
     def soft_delete(self, artifact_id: str) -> None:
         with self._connect() as conn:
             conn.execute("UPDATE artifacts SET deleted_at = ?, updated_at = ? WHERE id = ?",

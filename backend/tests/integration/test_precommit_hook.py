@@ -81,7 +81,7 @@ def test_hook_install_idempotent(repo):
     assert os.access(hook, os.X_OK)
 
 
-def test_git_sync_repo_installs_hook():
-    src = (_ROOT / "agent/tools/git.py").read_text(encoding="utf-8")
-    # Called in both the clone and update paths of git_sync_repo
-    assert src.count("_install_precommit_hook(dest)") == 2
+def test_repo_folders_install_hook():
+    src = (_ROOT / "integrations/local_repos.py").read_text(encoding="utf-8")
+    # Repo folders get the hook when created or opened (ensure) and when cloned/migrated (_finish_import)
+    assert src.count("_ws._install_precommit_hook(d)") >= 3
