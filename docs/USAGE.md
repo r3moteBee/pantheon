@@ -66,6 +66,16 @@ The web chat understands two kinds of leading `/` command:
 - **`/<skill-slug> [args]`** — run an installed skill explicitly (typing `/` opens the skill picker; `_` and `-` are interchangeable).
 - **`/model <class|auto> [message]`** — pin this conversation to a model class: `agent`, `quick`, `code`, `long_context` or `vision`. `/model auto` returns to automatic routing; `/model` alone shows the current pin. The `/` menu lists these as `/model …` entries, and while a conversation is pinned a **Mode** chip above the chat input shows it; its × returns to Auto. The pin is remembered per project in the browser. Pins last until the backend restarts, and a class only takes effect if it has its own route under Settings → LLMs → Model routing.
 
+### Automatic model routing
+
+Routing is manual unless you turn auto routing on in **Settings → LLMs → Model routing**. With it on, Pantheon builds each task class's route from the models you opted in (**Settings → LLMs → Model registry**) and a routing profile that says what a good fit means to you: Balanced, Frugal, Private, Urgent or one of your own (weights for quality, cost, local, speed and reliability). Models you pin come first. Try **Shadow** first: it logs what auto routing would have picked while your manual routes keep serving, and **Preview** shows the route it would build now.
+
+- **Opting in.** No model is used until you opt it in. Opting in a local endpoint also lets models that appear on it later join on their own; a cloud endpoint's new models wait for you.
+- **Per conversation.** The **Routing** control above the chat input sets this conversation to Auto or Manual, or to one fixed model, and sets its sensitivity.
+- **Sensitivity.** Public, internal (the default), confidential or restricted. It's a hard limit: restricted work only goes to local models, and if none is opted in the call fails rather than reach a cloud model.
+- **API tasks** can send `"routing": {"mode": "auto", "sensitivity": "confidential"}` with `POST /api/jobs` or `/api/tasks`.
+- embed and rerank never change automatically, since switching them corrupts stored vectors.
+
 ## 4. Memory
 
 Pantheon keeps several kinds of memory per project:

@@ -223,3 +223,39 @@ def test_worker_sets_routing_context_for_the_job(fresh):
     run(dispatch({"_routing": {"sensitivity": "restricted"}}, "research"))
     assert seen["ctx"].job_type == "research" and seen["hints"].sensitivity == "restricted"
     assert seen["hints"].urgency == "background"
+
+
+# ── Tuning under auto ────────────────────────────────────────────
+
+def test_tuning_recommends_keeping_a_weak_model_off_a_class(fresh, monkeypatch):
+    from llm_config import policy as pol, registry, tuning, usage
+    _endpoints()
+    _probe(monkeypatch)
+    run(registry.refresh())
+    registry.opt_in_endpoint("homely", True)
+    registry.opt_in_endpoint("router", True)
+    pol.set_policy({"mode": "auto", "pins_seeded": True})
+    for i in range(20):
+        usage.record_decision(session_id="s", task_class="agent", rule="default", reason="",
+                              endpoint="homely", model="llama3.2:3b",
+                              outcome={"latency_ms": 900, "stream_error": i % 2 == 0})
+        usage.record_decision(session_id="s", task_class="agent", rule="default", reason="",
+                              endpoint="router", model="gpt-5", outcome={"latency_ms": 900})
+    for i in range(25):
+        usage.record(task_class="agent", endpoint="router", model="claude-x", operation="chat",
+                     attempt=0, ok=i % 3 != 0, latency_ms=500, status=None if i % 3 else "500",
+                     error=None if i % 3 else "server error")
+    st = tuning.stats()
+    assert {(m["endpoint"], m["model"]) for m in st["models"]} == {("homely", "llama3.2:3b"), ("router", "gpt-5")}
+    recs = {r["id"]: r for r in tuning.recommendations()}
+    assert "auto-deny-agent-homely/llama3.2:3b" in recs
+    assert "auto-off-router/claude-x" in recs
+    tuning.apply_recommendation("auto-deny-agent-homely/llama3.2:3b")
+    assert pol.get_policy().classes["agent"].deny == ["homely/llama3.2:3b"]
+    tuning.apply_recommendation("auto-off-router/claude-x")
+    assert registry.get_model("router", "claude-x").auto is False
+    ids = {r["id"] for r in tuning.recommendations()}
+    assert not ids & {"auto-deny-agent-homely/llama3.2:3b", "auto-off-router/claude-x"}
+    # manual mode: no auto recommendations
+    pol.set_policy({"mode": "manual"})
+    assert not any(r["id"].startswith("auto-") for r in tuning.recommendations())
