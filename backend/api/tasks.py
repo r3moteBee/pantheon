@@ -15,6 +15,8 @@ class CreateTaskRequest(BaseModel):
     description: str
     schedule: str = "now"
     project_id: str = "default"
+    # Routing override for every run of this task (see api/jobs.py).
+    routing: dict[str, Any] | None = None
 
 
 @router.get("/tasks")
@@ -39,13 +41,16 @@ async def list_all_tasks() -> dict[str, Any]:
 @router.post("/tasks")
 async def create_task(req: CreateTaskRequest) -> dict[str, Any]:
     """Create a new autonomous task."""
+    from api.jobs import routing_payload
     from tasks.scheduler import schedule_agent_task
+    extras = routing_payload(req.routing) or None
     try:
         task_id = await schedule_agent_task(
             name=req.name,
             description=req.description,
             schedule=req.schedule,
             project_id=req.project_id,
+            extras=extras,
         )
         return {
             "status": "scheduled",

@@ -275,18 +275,42 @@ async def refresh(endpoint: str | None = None) -> dict[str, dict[str, Any]]:
         except Exception as e:
             res = _probe.ProbeResult(ok=False, error=str(e) or type(e).__name__,
                                      base_url=ep.base_url, api_type=ep.api_type)
-        if not res.ok:
-            logger.info("registry refresh for %s failed: %s", ep.name, res.error)
-            _record_probe(ep.name, ok=False, error=res.error)
-            out[ep.name] = {"ok": False, "models": 0, "advertised": 0,
-                            "added": [], "gone": [], "error": res.error}
-            continue
+        out[ep.name] = apply_probe(ep, res, notify=False)
+    _changed()
+    return out
+
+
+async def refresh_loop(hours: float) -> None:
+    """Refresh every endpoint now, then every ``hours`` (0 = only once).
+    Failures are logged and never end the loop."""
+    import asyncio
+    while True:
+        try:
+            await refresh()
+        except Exception:
+            logger.warning("model registry refresh failed", exc_info=True)
+        if not hours or hours <= 0:
+            return
+        await asyncio.sleep(max(60.0, float(hours) * 3600))
+
+
+def apply_probe(ep, res, *, notify: bool = True) -> dict[str, Any]:
+    """Record one probe result: advertised capabilities, registry rows,
+    loaded models and probe health. Returns {ok, models, advertised,
+    added, gone, error}."""
+    from llm_config import store
+    if not res.ok:
+        logger.info("registry refresh for %s failed: %s", ep.name, res.error)
+        _record_probe(ep.name, ok=False, error=res.error)
+        out = {"ok": False, "models": 0, "advertised": 0, "added": [], "gone": [], "error": res.error}
+    else:
         advertised = store.record_advertised(ep.name, res.capabilities)
         added, gone = _upsert(ep, list(res.models), res.loaded)
         _record_probe(ep.name, ok=True)
-        out[ep.name] = {"ok": True, "models": len(res.models), "advertised": advertised,
-                        "added": added, "gone": gone, "error": None}
-    _changed()
+        out = {"ok": True, "models": len(res.models), "advertised": advertised,
+               "added": added, "gone": gone, "error": None}
+    if notify:
+        _changed()
     return out
 
 

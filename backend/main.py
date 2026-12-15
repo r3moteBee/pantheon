@@ -105,9 +105,11 @@ async def lifespan(app: FastAPI):
     # Learn model capabilities the configured endpoints publish (best-effort,
     # in the background so a slow or offline server can't delay startup).
     try:
-        from llm_config.store import refresh_advertised
+        from llm_config.registry import refresh_loop
         from utils.background import spawn
-        spawn(refresh_advertised(), name="llm-capability-refresh")
+        # Lists every endpoint's models now, then again every
+        # LLM_REGISTRY_REFRESH_HOURS (kept out of the user's scheduled tasks).
+        spawn(refresh_loop(settings.llm_registry_refresh_hours), name="llm-registry-refresh")
     except Exception:
         logger.warning("model capability refresh not started", exc_info=True)
 
@@ -152,6 +154,7 @@ async def lifespan(app: FastAPI):
     if not scheduler.running:
         scheduler.start()
         logger.info("Task scheduler started")
+
 
     # Start all configured messaging adapters (Telegram, Discord, etc.)
     from messaging.gateway import get_messaging_gateway

@@ -97,6 +97,7 @@ class RouteDecision:
     model: str = ""
     est_tokens: int = 0
     notes: list[str] = field(default_factory=list)
+    resolution_id: str | None = None    # auto mode: the route-resolution log row
 
     def public(self) -> dict[str, Any]:
         d = asdict(self)
@@ -216,16 +217,25 @@ def parse_model_command(message: str) -> tuple[str | None, str] | None:
 
 # ── Capability lookups ─────────────────────────────────────────────────
 
-def _own_primary(task_class: str) -> dict[str, str] | None:
-    """The class's OWN primary entry (None when it only inherits)."""
-    from llm_config.store import get_routes
-    entries = get_routes().get(task_class) or []
+def _own_primary(task_class: str, *, need_vision: bool = False) -> dict[str, str] | None:
+    """The class's OWN primary entry (None when it only inherits). In auto
+    mode: the primary of the route the policy engine builds for this call
+    (None when it builds none or the call is blocked)."""
+    from llm_config import context
+    from llm_config.store import effective_route
+    hints = None
+    if context.effective_mode(task_class)[0] == "auto":
+        hints = context.hints_for(task_class, need_vision=need_vision)
+    entries = effective_route(task_class, hints)
     return entries[0] if entries else None
 
 
 def _agent_primary() -> dict[str, str] | None:
     from llm_config.store import resolve_route
-    chain = resolve_route("agent")
+    try:
+        chain = resolve_route("agent")
+    except Exception:       # auto mode with nothing the call may use
+        return None
     return {"endpoint": chain[0].endpoint_name, "model": chain[0].model} if chain else None
 
 
@@ -239,7 +249,7 @@ def _profile(entry: dict[str, str] | None):
 
 def _usable(task_class: str, *, need_vision: bool = False) -> tuple[bool, str]:
     """Can this class run a chat turn? (configured + tool-capable [+ vision])."""
-    entry = _own_primary(task_class)
+    entry = _own_primary(task_class, need_vision=need_vision)
     if not entry:
         return False, f"no {task_class} model configured"
     prof = _profile(entry)

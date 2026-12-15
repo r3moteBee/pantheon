@@ -140,7 +140,22 @@ class JobWorker:
         )
 
         jid = job["id"]
-        task = asyncio.create_task(handler.fn(ctx), name=f"job-{jid[:8]}")
+        # Routing for every LLM call the job makes: its job type's defaults
+        # plus any per-task override submitted with it (payload "_routing").
+        # The task copies the context when it is created.
+        from llm_config import context as routing_context
+        base = None
+        block = (job.get("payload") or {}).get("_routing")
+        if isinstance(block, dict):
+            try:
+                base = routing_context.validate_block(block, source="api")
+            except ValueError as e:
+                logger.warning("job %s: ignoring routing block (%s)", jid, e)
+        rtok = routing_context.set_for_task(routing_context.with_job(base, job["job_type"]))
+        try:
+            task = asyncio.create_task(handler.fn(ctx), name=f"job-{jid[:8]}")
+        finally:
+            routing_context.reset(rtok)
         try:
             stop_reason = await self._supervise(jid, task, timeout)
         except asyncio.CancelledError:
