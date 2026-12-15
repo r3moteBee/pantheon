@@ -323,7 +323,29 @@ async def test_coding_task_named_local_repo_even_with_binding(env):
          patch("agent.core.AgentCore", _Agent), patch("models.provider.get_provider_for"), \
          patch("memory.manager.create_memory_manager"):
         res = await handle_coding_task(_Ctx({"task_description": "x", "local_repo": "Tools"}))
-    assert res["status"] == "ok" and res["local_repo"] == "Tools" and res["commits"] == 0
+    # Nothing committed: the reply alone is not delivered work (ported from Tuatha #418).
+    assert res["status"] == "no_changes" and res["local_repo"] == "Tools" and res["commits"] == 0
+
+
+@pytest.mark.asyncio
+async def test_coding_task_cut_off_at_the_step_limit_is_incomplete(env):
+    from jobs.handlers.coding_task import handle_coding_task
+
+    class _Agent:
+        def __init__(self, **kw):
+            self.last_run = {}
+
+        async def run_autonomous(self, prompt):
+            d = env["ws"] / "repos" / "local" / "half-done"
+            (d / "a.py").write_text("x = 1\n")
+            self.last_run = {"iterations": 100, "truncated": True}
+            return "Still working on it."
+
+    with patch("agent.core.AgentCore", _Agent), patch("models.provider.get_provider_for"), \
+         patch("memory.manager.create_memory_manager"):
+        res = await handle_coding_task(_Ctx({"task_description": "x", "local_repo": "half-done"}))
+    assert res["status"] == "incomplete" and res["truncated"] is True and res["commits"] >= 1
+    assert any("step limit" in n for n in res["notes"])
 
 
 # ── tool visibility ─────────────────────────────────────────────────────────

@@ -53,6 +53,21 @@ async def handle_coding_task(ctx: JobContext) -> dict[str, Any]:
                             pl.get("branch_name"), base_branch_override)
 
 
+def coding_status(*, new_commits: int, truncated: bool, iterations: Any = None) -> tuple[str, str]:
+    """How a coding run ended: ("ok", "") when it committed work and finished;
+    "incomplete" when the agent hit the step limit with work pending (the
+    commits so far are kept; rerun or continue the task to finish);
+    "no_changes" when it finished without committing anything, so its reply
+    is all there is (a plan or a claim is not delivered code)."""
+    if truncated:
+        steps = f" after {iterations} steps" if iterations else ""
+        return "incomplete", (f"stopped at the step limit{steps} with work still pending; "
+                              f"{new_commits} commit(s) kept - continue or rerun the task to finish")
+    if new_commits <= 0:
+        return "no_changes", "the agent finished without committing any change - its reply is the only result"
+    return "ok", ""
+
+
 def default_repo(project_id: str, title: str) -> str:
     """The repo folder a coding task works in when none is named: the project's
     GitHub-linked one (when there is exactly one), else its only repo folder,
@@ -159,6 +174,14 @@ async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
         m = re.search(r"https?://github\.com/[^\s)\]]+/pull/\d+", result_text or "")
         pr_url = m.group(0) if m else None
     new_commits = max(0, after.get("commits", 0) - before.get("commits", 0))
+    # A reply alone is not a finished task (from Tuatha #411/#418): a run cut
+    # off at the step limit, or one that changed nothing, is not "ok".
+    last_run = getattr(agent, "last_run", None) or {}
+    status, status_note = coding_status(new_commits=new_commits,
+                                        truncated=bool(last_run.get("truncated")),
+                                        iterations=last_run.get("iterations"))
+    if status_note:
+        notes.append(status_note)
 
     artifact_id = None
     try:
@@ -173,7 +196,8 @@ async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
             f"**Commits:** {new_commits} new, HEAD `{after.get('head', {}).get('sha')}`\n\n"
             f"**Files:** artifact folder `{folder}`"
             + (f" · **Linked:** `{linked['owner']}/{linked['repo']}`" if linked else "") + "\n\n"
-            f"## Task\n\n{task}\n\n"
+            + (f"**Status:** {status} - {status_note}\n\n" if status_note else "")
+            + f"## Task\n\n{task}\n\n"
             + (f"## PR\n\n{pr_url}\n\n" if pr_url else "")
             + f"## Agent summary\n\n{result_text or '(no summary returned)'}\n\n"
             + "## Saved\n\n" + "\n".join(f"- {n}" for n in notes) + "\n"
@@ -183,7 +207,8 @@ async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
             path=f"{proj}/coding/{today}-{_slug(ctx.title or task)}.md",
             content=body, content_type="text/markdown",
             title=f"Coding: {ctx.title or _slug(task)}",
-            tags=["coding-task", "local-repo"] + (["pr-opened"] if pr_url else []),
+            tags=["coding-task", "local-repo"] + (["pr-opened"] if pr_url else [])
+                 + ([status] if status != "ok" else []),
             source={"kind": "coding_task", "job_id": ctx.job_id, "local_repo": name,
                     "branch": after.get("branch"), "pr_url": pr_url},
             edited_by=f"job:{ctx.job_id[:8]}",
@@ -194,7 +219,8 @@ async def _run_local(ctx: JobContext, task: str, coding_context: str, name: str,
         logger.exception("coding_task: artifact save failed: %s", e)
 
     return {
-        "status": "ok", "session_id": session_id, "local_repo": name, "artifact_folder": folder,
+        "status": status, "truncated": bool(last_run.get("truncated")),
+        "session_id": session_id, "local_repo": name, "artifact_folder": folder,
         "branch": after.get("branch"), "base_branch": base_branch, "commits": new_commits,
         "pr_url": pr_url, "artifact_id": artifact_id, "notes": notes,
         "summary": (result_text or "")[:1500],

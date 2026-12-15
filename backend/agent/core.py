@@ -299,6 +299,7 @@ class AgentCore:
         local_code: bool = False,
     ):
         self.provider = provider
+        self.last_run: dict[str, Any] = {}   # run_autonomous: iterations, truncated
         # A coding task on a local repo (integrations/local_repos): the git_*
         # tools are offered even though no GitHub repo is bound.
         self.local_code = local_code
@@ -1229,6 +1230,10 @@ class AgentCore:
                                 "name": tc["name"],
                                 "arguments": json.dumps(tc.get("args", {})),
                             },
+                            # Provider extras (Gemini's thought signature) go back
+                            # with the call, or Gemini rejects the next round.
+                            **({"extra_content": tc["extra_content"]}
+                               if isinstance(tc.get("extra_content"), dict) else {}),
                         }
                         for tc in tool_calls_this_round
                     ],
@@ -1501,6 +1506,8 @@ class AgentCore:
             if event["type"] == "done":
                 got_done = True
                 full_response = event.get("full_response", "")
+                self.last_run = {"iterations": event.get("iterations"),
+                                 "truncated": bool(event.get("truncated"))}
             elif event["type"] == "error":
                 error = event.get("message") or "unknown agent error"
         if error and not got_done:
