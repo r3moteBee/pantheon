@@ -11,6 +11,7 @@ import SaveToArtifactModal, { defaultSavePath } from './chat/SaveToArtifactModal
 import { DropOverlay } from './chat/Attachments'
 import useChatSocket, { persistedToolCalls } from './chat/useChatSocket'
 import useChatAttachments from './chat/useChatAttachments'
+import { useConversationRouting } from './chat/ConversationRouting'
 import { CHAT_COLUMN } from './layout/columns'
 
 // Composition shell: the transcript, the composer, and the history drawer /
@@ -35,6 +36,7 @@ export default function Chat() {
 
   const socket = useChatSocket()
   const files = useChatAttachments()
+  const convRouting = useConversationRouting(sessionId, projectId, messages.length > 0)
 
   const [saveModal, setSaveModal] = useState(null) // { content, defaultPath } | null
   const handleSaveMessage = useCallback((content) => {
@@ -136,11 +138,13 @@ export default function Chat() {
     setStreamingContent('')
     clearToolCalls()
 
+    const routing = convRouting.takePending()
     socket.send(JSON.stringify({
       message: fullMessage,
       session_id: sessionId,
       project_id: projectId,
       model_class: socket.modelClass,
+      ...(routing ? { routing } : {}),
     }))
   }
 
@@ -246,6 +250,7 @@ export default function Chat() {
         modelClass={socket.modelClass}
         setModelClass={socket.setModelClass}
         projectId={projectId}
+        convRouting={convRouting}
       />
     <ChatHistoryDrawer />
     {saveModal && (

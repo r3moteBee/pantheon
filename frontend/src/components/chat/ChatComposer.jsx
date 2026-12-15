@@ -4,6 +4,7 @@ import { llmApi } from '../../api/client'
 import SkillPicker from '../SkillPicker'
 import { AttachmentPill } from './Attachments'
 import { CHAT_COLUMN } from '../layout/columns'
+import ConversationRoutingChip from './ConversationRouting'
 
 function useMediaQuery(q) {
   const [matches, setMatches] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.(q).matches)
@@ -37,7 +38,7 @@ export default function ChatComposer({
   input, setInput, onSend, onStop,
   isStreaming, uploading,
   attachments, onAddFiles, onRemoveAttachment, onPaste,
-  modelClass, setModelClass, projectId,
+  modelClass, setModelClass, projectId, convRouting,
 }) {
   const [showSkillPicker, setShowSkillPicker] = useState(false)
   const [skillQuery, setSkillQuery] = useState('')
@@ -103,30 +104,34 @@ export default function ChatComposer({
 
       {/* Input area: the same background as the transcript, no divider */}
       <div className="py-4 bg-gray-950">
-        {/* Pinned mode: the conversation is held to one class until cleared */}
-        {modelClass && modelClass !== 'auto' && (() => {
-          const label = modelClass === 'agent' ? 'Agent (tool use)'
-            : (routeOptions.find((c) => c.name === modelClass)?.label || modelClass)
-          return (
-            <div className={`flex mb-2 ${CHAT_COLUMN}`}>
-              <div className="flex">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-800 border border-gray-700 pl-3 pr-1 py-0.5 text-xs text-gray-300">
-                  Mode: <span className="text-gray-100">{label}</span>
-                  <button
-                    type="button"
-                    onClick={() => setModelClass('auto')}
-                    disabled={isStreaming}
-                    title="Back to Auto (Pantheon picks the mode for each message)"
-                    aria-label="Back to Auto mode"
-                    className="ml-1 rounded-full p-0.5 hover:bg-gray-700 disabled:opacity-40"
-                  >
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                </span>
-              </div>
-            </div>
-          )
-        })()}
+        {/* Pinned mode (the conversation is held to one class until cleared)
+            and, once auto routing is set up, this conversation's routing. */}
+        {((modelClass && modelClass !== 'auto') || convRouting?.visible) && (
+          <div className={`flex flex-wrap gap-2 mb-2 ${CHAT_COLUMN}`}>
+            {modelClass && modelClass !== 'auto' && (() => {
+              const label = modelClass === 'agent' ? 'Agent (tool use)'
+                : (routeOptions.find((c) => c.name === modelClass)?.label || modelClass)
+              return (
+                <div className="flex">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-800 border border-gray-700 pl-3 pr-1 py-0.5 text-xs text-gray-300">
+                    Mode: <span className="text-gray-100">{label}</span>
+                    <button
+                      type="button"
+                      onClick={() => setModelClass('auto')}
+                      disabled={isStreaming}
+                      title="Back to Auto (Pantheon picks the mode for each message)"
+                      aria-label="Back to Auto mode"
+                      className="ml-1 rounded-full p-0.5 hover:bg-gray-700 disabled:opacity-40"
+                    >
+                      <X className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                </div>
+              )
+            })()}
+            {convRouting && <ConversationRoutingChip state={convRouting} disabled={isStreaming} />}
+          </div>
+        )}
         <div data-chat-column="composer" className={`flex gap-2 items-end ${CHAT_COLUMN}`}>
           <div className="flex-1 relative">
             {/* Attach button, inside the text box at its bottom-left corner */}

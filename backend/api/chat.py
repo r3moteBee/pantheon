@@ -166,10 +166,12 @@ def validate_conversation_routing(block: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-async def set_conversation_routing(session_id: str, block: dict[str, Any]) -> dict[str, Any]:
+async def set_conversation_routing(session_id: str, block: dict[str, Any],
+                                   project_id: str | None = None) -> dict[str, Any]:
     from memory.episodic import EpisodicMemory
     clean = validate_conversation_routing(block)
-    await EpisodicMemory().merge_conversation_metadata(session_id, {"routing": clean})
+    await EpisodicMemory().merge_conversation_metadata(session_id, {"routing": clean},
+                                                       project_id=project_id or "default")
     return clean
 
 
@@ -708,7 +710,7 @@ async def websocket_chat(websocket: WebSocket) -> None:
         # sensitivity, urgency).
         if isinstance(data.get("routing"), dict):
             try:
-                clean = await set_conversation_routing(session_id, data["routing"])
+                clean = await set_conversation_routing(session_id, data["routing"], project_id)
             except ValueError as e:
                 await _send({"type": "error", "message": str(e)})
                 return
@@ -1083,13 +1085,17 @@ async def get_session_routing(session_id: str) -> dict[str, Any]:
             "effective": {"mode": conv.get("mode") or pol.mode,
                           "sensitivity": conv.get("sensitivity") or pol.default_sensitivity,
                           "urgency": conv.get("urgency") or "normal"},
-            "global_mode": pol.mode, "sensitivities": list(context.SENSITIVITIES)}
+            "global_mode": pol.mode, "sensitivities": list(context.SENSITIVITIES),
+            # The chat shows its routing control once auto routing has been
+            # set up (or this conversation has its own setting).
+            "auto_configured": bool(pol.mode == "auto" or pol.shadow or pol.pins_seeded)}
 
 
 @router.put("/chat/sessions/{session_id}/routing")
-async def put_session_routing(session_id: str, req: ConversationRoutingRequest) -> dict[str, Any]:
+async def put_session_routing(session_id: str, req: ConversationRoutingRequest,
+                              project_id: str | None = None) -> dict[str, Any]:
     try:
-        clean = await set_conversation_routing(session_id, req.model_dump())
+        clean = await set_conversation_routing(session_id, req.model_dump(), project_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"session_id": session_id, "routing": clean}

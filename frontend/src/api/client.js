@@ -278,6 +278,31 @@ export const llmApi = {
     api.post('/api/llm/router/simulate', { patch, days }).then((r) => r.data),
   routerApply: (id, hours = 168) =>
     api.post('/api/llm/router/apply', { id, hours }).then((r) => r.data),
+  // Auto routing: model registry, policy, preview, resolution log
+  registry: () => api.get('/api/llm/registry').then((r) => r.data),
+  refreshRegistry: (endpoint = null) =>
+    api.post('/api/llm/registry/refresh', endpoint ? { endpoint } : {}).then((r) => r.data),
+  setModelOptIn: (endpoint, model, optedIn) =>
+    api.put('/api/llm/registry/model', { endpoint, model, opted_in: optedIn }).then((r) => r.data),
+  registryBulk: (payload) => api.post('/api/llm/registry/bulk', payload).then((r) => r.data),
+  setEndpointRouting: (name, patch) =>
+    api.patch(`/api/llm/endpoints/${encodeURIComponent(name)}/routing`, patch).then((r) => r.data),
+  getAutoPolicy: () => api.get('/api/llm/auto-policy').then((r) => r.data),
+  setAutoPolicy: (update, replace = false) =>
+    api.put('/api/llm/auto-policy', { update, replace }).then((r) => r.data),
+  reseedPins: () => api.post('/api/llm/auto-policy/seed-pins').then((r) => r.data),
+  autoPreview: (params) => api.get('/api/llm/auto/preview', { params }).then((r) => r.data),
+  autoResolutions: (params = {}) =>
+    api.get('/api/llm/auto/resolutions', { params }).then((r) => r.data.resolutions),
+}
+
+// Per-conversation routing (auto/manual, one model, sensitivity)
+export const chatRoutingApi = {
+  get: (sessionId) =>
+    api.get(`/api/chat/sessions/${encodeURIComponent(sessionId)}/routing`).then((r) => r.data),
+  set: (sessionId, routing, projectId) =>
+    api.put(`/api/chat/sessions/${encodeURIComponent(sessionId)}/routing`, routing,
+      { params: projectId ? { project_id: projectId } : {} }).then((r) => r.data),
 }
 
 // MCP Connections API

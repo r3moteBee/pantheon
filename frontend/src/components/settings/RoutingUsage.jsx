@@ -13,6 +13,7 @@ export default function RoutingUsage() {
   const [hours, setHours] = useState(24)
   const [rows, setRows] = useState([])
   const [decisions, setDecisions] = useState([])
+  const [spend, setSpend] = useState(null)
   const [loading, setLoading] = useState(false)
 
   const load = async (h = hours) => {
@@ -20,6 +21,7 @@ export default function RoutingUsage() {
     try {
       const [u, d] = await Promise.all([llmApi.usage(h), llmApi.routerDecisions(h).catch(() => ({ rows: [] }))])
       setRows(u.rows || [])
+      setSpend(u.spend || null)
       setDecisions(d.rows || [])
     } finally {
       setLoading(false)
@@ -78,6 +80,17 @@ export default function RoutingUsage() {
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {spend && (spend.total > 0 || spend.unpriced_calls > 0) && (
+        <div className='text-xs text-gray-400'>
+          Estimated spend: <span className='text-gray-200'>${Number(spend.total || 0).toFixed(2)}</span>
+          {Object.keys(spend.by_class || {}).length > 0 && (
+            <> ({Object.entries(spend.by_class).map(([c, v]) => `${c} $${Number(v).toFixed(2)}`).join(', ')})</>
+          )}
+          {spend.unpriced_calls > 0 && <> · {spend.unpriced_calls} calls to models with no price</>}
+          <InfoTooltip text='From token counts and each model’s price per million tokens (Model registry). Models with no price are counted, not guessed.' />
         </div>
       )}
 

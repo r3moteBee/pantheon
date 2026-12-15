@@ -57,7 +57,7 @@ class RouteBlocked(RuntimeError):
         super().__init__(
             f"No model may take this {TASK_CLASSES[task_class]['label']} call: {reason}. "
             f"The call's sensitivity is {hints.sensitivity!r}; opt in a model in an allowed "
-            "data zone (Settings > Models > Registry) or lower the sensitivity.")
+            "data zone (Settings > LLMs > Model registry) or lower the sensitivity.")
 
 
 @dataclass
