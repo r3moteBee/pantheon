@@ -230,9 +230,9 @@ async def test_probe_openai_extracts_model_ids(monkeypatch):
 async def test_probe_ollama_uses_tags_endpoint(monkeypatch):
     from llm_config import probe
 
-    captured = {}
+    captured = {"urls": []}
     async def _fake_get(url, *, headers, timeout):
-        captured["url"] = url
+        captured["urls"].append(url)
         class _R:
             status_code = 200
             def json(self):
@@ -247,7 +247,8 @@ async def test_probe_ollama_uses_tags_endpoint(monkeypatch):
         api_type="ollama",
         api_key="",
     )
-    assert "/api/tags" in captured["url"]  # ollama uses its native endpoint
+    assert "/api/tags" in captured["urls"][0]  # ollama uses its native endpoint
+    assert captured["urls"][-1].endswith("/api/ps")  # loaded models, for the registry
     assert "llama3.2:3b" in result.models
 
 
