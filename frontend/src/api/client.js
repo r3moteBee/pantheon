@@ -298,8 +298,10 @@ export const llmApi = {
 
 // Per-conversation routing (auto/manual, one model, sensitivity)
 export const chatRoutingApi = {
+  // No session yet (a new chat): the defaults, so the control can show.
   get: (sessionId) =>
-    api.get(`/api/chat/sessions/${encodeURIComponent(sessionId)}/routing`).then((r) => r.data),
+    api.get(sessionId ? `/api/chat/sessions/${encodeURIComponent(sessionId)}/routing` : '/api/chat/routing')
+      .then((r) => r.data),
   set: (sessionId, routing, projectId) =>
     api.put(`/api/chat/sessions/${encodeURIComponent(sessionId)}/routing`, routing,
       { params: projectId ? { project_id: projectId } : {} }).then((r) => r.data),

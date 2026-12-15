@@ -20,7 +20,6 @@ export function useConversationRouting(sessionId, projectId, hasMessages) {
   useEffect(() => {
     setPending(null)
     setError('')
-    if (!sessionId) { setInfo(null); return }
     let live = true
     chatRoutingApi.get(sessionId).then((v) => { if (live) setInfo(v) }).catch(() => { if (live) setInfo(null) })
     return () => { live = false }
@@ -68,12 +67,16 @@ export default function ConversationRoutingChip({ state, disabled }) {
   const { info, routing, setRouting, visible, error } = state
   const [open, setOpen] = useState(false)
   const [models, setModels] = useState(null)
+  const [zones, setZones] = useState({})       // endpoint -> data zone
   const boxRef = useRef(null)
 
   useEffect(() => {
     if (!open || models) return
     llmApi.registry()
-      .then((v) => setModels((v.models || []).filter((m) => m.present && m.profile?.tools)))
+      .then((v) => {
+        setModels((v.models || []).filter((m) => m.present && m.profile?.tools))
+        setZones(Object.fromEntries((v.endpoints || []).map((e) => [e.name, e.effective?.data_zone])))
+      })
       .catch(() => setModels([]))
   }, [open, models])
 
@@ -85,6 +88,15 @@ export default function ConversationRoutingChip({ state, disabled }) {
   }, [open])
 
   if (!visible) return null
+  // Sensitivity limits Auto only. Say so when the one model picked here sits
+  // in a data zone this conversation's sensitivity wouldn't allow.
+  const sens = routing.sensitivity || info?.default_sensitivity
+  const zone = routing.model ? zones[routing.model.endpoint] : null
+  const allowed = info?.sensitivity_zones?.[sens]
+  const zoneWarning = routing.model && zone && allowed && !allowed.includes(zone)
+    ? `${routing.model.model} is on a ${zone.replace('_', ' ')} endpoint, which ${sens} work doesn't allow in Auto. A model you pick here is used anyway.`
+    : ''
+
   const choice = routing.model ? `one:${routing.model.endpoint}/${routing.model.model}` : (routing.mode || 'default')
   const custom = Object.values(routing).some((v) => v)
 
@@ -139,6 +151,7 @@ export default function ConversationRoutingChip({ state, disabled }) {
           <p className='text-gray-500'>
             Sensitivity is a hard limit in Auto: if no allowed model is opted in, the reply fails rather than go to a cloud model.
           </p>
+          {zoneWarning && <div className='text-amber-300'>{zoneWarning}</div>}
           {error && <div className='text-red-300'>{error}</div>}
         </div>
       )}

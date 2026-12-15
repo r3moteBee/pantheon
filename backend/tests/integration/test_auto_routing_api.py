@@ -189,6 +189,23 @@ def test_conversation_routing_is_saved_and_used(fresh, monkeypatch):
     assert agent.provider.candidates == [("router", "claude-x")]
 
 
+
+def test_new_chat_gets_routing_defaults_before_it_has_a_session(fresh):
+    """A new chat has no session id until its first message; the composer
+    still needs the defaults to show its routing control."""
+    from api import chat
+    from llm_config import policy as pol
+    got = run(chat.get_new_chat_routing())
+    assert got["session_id"] is None and got["auto_configured"] is False
+    assert got["routing"] == {k: None for k in chat._ROUTING_KEYS}
+    pol.set_policy({"mode": "auto", "default_sensitivity": "confidential"})
+    got = run(chat.get_new_chat_routing())
+    assert got["auto_configured"] is True and got["global_mode"] == "auto"
+    assert got["effective"]["sensitivity"] == got["default_sensitivity"] == "confidential"
+    # the zones each sensitivity allows, so the control can warn about one fixed model
+    assert got["sensitivity_zones"]["restricted"] == ["local"]
+    assert "public_cloud" not in got["sensitivity_zones"]["confidential"]
+
 # ── Jobs and API tasks ───────────────────────────────────────────
 
 def test_job_routing_block_is_validated_and_carried(fresh):

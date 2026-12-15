@@ -1075,20 +1075,33 @@ class ConversationRoutingRequest(BaseModel):
     urgency: str | None = None
 
 
-@router.get("/chat/sessions/{session_id}/routing")
-async def get_session_routing(session_id: str) -> dict[str, Any]:
+def _routing_view(session_id: str | None, conv: dict[str, Any]) -> dict[str, Any]:
     from llm_config import context
     from llm_config.policy import get_policy
-    conv = await get_conversation_routing(session_id)
     pol = get_policy()
     return {"session_id": session_id, "routing": conv,
             "effective": {"mode": conv.get("mode") or pol.mode,
                           "sensitivity": conv.get("sensitivity") or pol.default_sensitivity,
                           "urgency": conv.get("urgency") or "normal"},
             "global_mode": pol.mode, "sensitivities": list(context.SENSITIVITIES),
+            "default_sensitivity": pol.default_sensitivity,
+            # Which data zones each sensitivity allows in auto mode, so the
+            # control can warn when one fixed model sits outside them.
+            "sensitivity_zones": {k: list(v) for k, v in pol.sensitivity_zones.items()},
             # The chat shows its routing control once auto routing has been
             # set up (or this conversation has its own setting).
             "auto_configured": bool(pol.mode == "auto" or pol.shadow or pol.pins_seeded)}
+
+
+@router.get("/chat/routing")
+async def get_new_chat_routing() -> dict[str, Any]:
+    """The routing control's defaults for a chat that has no session yet."""
+    return _routing_view(None, {k: None for k in _ROUTING_KEYS})
+
+
+@router.get("/chat/sessions/{session_id}/routing")
+async def get_session_routing(session_id: str) -> dict[str, Any]:
+    return _routing_view(session_id, await get_conversation_routing(session_id))
 
 
 @router.put("/chat/sessions/{session_id}/routing")
