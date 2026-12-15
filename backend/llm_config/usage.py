@@ -74,7 +74,26 @@ def _connect():
                 est_tokens INTEGER
             );
             CREATE INDEX IF NOT EXISTS idx_route_decisions_ts ON route_decisions(ts);
+            CREATE TABLE IF NOT EXISTS route_resolutions (
+                id TEXT PRIMARY KEY,
+                ts REAL NOT NULL,
+                task_class TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                shadow INTEGER NOT NULL DEFAULT 0,
+                profile TEXT,
+                hints_json TEXT,
+                route_json TEXT,
+                scores_json TEXT,
+                excluded_json TEXT,
+                blocked TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_route_resolutions_ts ON route_resolutions(ts);
         """)
+        # Auto routing: which resolution served a call / a turn.
+        for table in ("llm_calls", "route_decisions"):
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if "resolution_id" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN resolution_id TEXT")
         # Phase 3 outcome columns (added to existing DBs in place).
         have = {r[1] for r in conn.execute("PRAGMA table_info(route_decisions)")}
         for col, typ in _DECISION_OUTCOME_COLUMNS:
@@ -90,6 +109,7 @@ def record(
     *, task_class: str, endpoint: str, model: str, operation: str, attempt: int,
     ok: bool, latency_ms: int, status: str | None = None, error: str | None = None,
     prompt_tokens: int | None = None, completion_tokens: int | None = None,
+    resolution_id: str | None = None,
 ) -> None:
     """Best-effort — logging must never break an LLM call."""
     global _last_prune
@@ -98,14 +118,17 @@ def record(
         with _connect() as conn:
             conn.execute(
                 """INSERT INTO llm_calls (ts, task_class, endpoint, model, operation,
-                       attempt, ok, status, error, latency_ms, prompt_tokens, completion_tokens)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       attempt, ok, status, error, latency_ms, prompt_tokens, completion_tokens,
+                       resolution_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (now, task_class, endpoint, model, operation, attempt, int(ok),
-                 status, (error or "")[:300] or None, latency_ms, prompt_tokens, completion_tokens),
+                 status, (error or "")[:300] or None, latency_ms, prompt_tokens, completion_tokens,
+                 resolution_id),
             )
             if now - _last_prune > 3600:
                 conn.execute("DELETE FROM llm_calls WHERE ts < ?", (now - RETENTION_DAYS * 86400,))
                 conn.execute("DELETE FROM route_decisions WHERE ts < ?", (now - RETENTION_DAYS * 86400,))
+                conn.execute("DELETE FROM route_resolutions WHERE ts < ?", (now - RETENTION_DAYS * 86400,))
                 _last_prune = now
             conn.commit()
     except Exception:
@@ -155,7 +178,7 @@ def record_decision(
     *, session_id: str | None, task_class: str, rule: str, reason: str,
     endpoint: str = "", model: str = "", served_model: str | None = None,
     message_chars: int = 0, est_tokens: int = 0, decision_id: str | None = None,
-    outcome: dict[str, Any] | None = None,
+    outcome: dict[str, Any] | None = None, resolution_id: str | None = None,
 ) -> None:
     """One row per routed chat turn (best-effort). ``outcome`` carries
     latency_ms, iterations, tool_calls, tool_errors, truncated, stream_error."""
@@ -166,12 +189,13 @@ def record_decision(
                 """INSERT INTO route_decisions (ts, session_id, task_class, rule, reason,
                        endpoint, model, served_model, message_chars, est_tokens,
                        decision_id, latency_ms, iterations, tool_calls, tool_errors,
-                       truncated, stream_error)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       truncated, stream_error, resolution_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (time.time(), session_id, task_class, rule, (reason or "")[:300],
                  endpoint, model, served_model, message_chars, est_tokens,
                  decision_id, o.get("latency_ms"), o.get("iterations"), o.get("tool_calls"),
-                 o.get("tool_errors"), int(bool(o.get("truncated"))), int(bool(o.get("stream_error")))),
+                 o.get("tool_errors"), int(bool(o.get("truncated"))), int(bool(o.get("stream_error"))),
+                 resolution_id),
             )
             conn.commit()
     except Exception:
@@ -223,3 +247,149 @@ def decision_summary(hours: float = 24.0) -> dict[str, Any]:
         {"task_class": c, "rule": r, "turns": n, "last_ts": ts, "fell_back": fb or 0}
         for c, r, n, ts, fb in rows
     ]}
+
+
+# ── Auto routing ─────────────────────────────────────────────────
+
+def record_resolution(*, resolution_id: str, task_class: str, mode: str, shadow: bool,
+                      profile: str | None, hints: dict, route: list[dict], scores: list[dict],
+                      excluded: dict, blocked: str | None = None) -> None:
+    """One row each time the policy engine builds a route (not per call)."""
+    import json
+    try:
+        with _connect() as conn:
+            conn.execute(
+                """INSERT OR REPLACE INTO route_resolutions (id, ts, task_class, mode, shadow, profile,
+                       hints_json, route_json, scores_json, excluded_json, blocked)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (resolution_id, time.time(), task_class, mode, int(shadow), profile,
+                 json.dumps(hints), json.dumps(route), json.dumps(scores[:20]),
+                 json.dumps(excluded), blocked),
+            )
+            conn.commit()
+    except Exception:
+        logger.debug("route resolution record failed", exc_info=True)
+
+
+def resolutions(hours: float = 24.0, *, task_class: str | None = None,
+                shadow: bool | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    import json
+    since = time.time() - hours * 3600
+    q = "SELECT * FROM route_resolutions WHERE ts >= ?"
+    args: list[Any] = [since]
+    if task_class:
+        q += " AND task_class = ?"
+        args.append(task_class)
+    if shadow is not None:
+        q += " AND shadow = ?"
+        args.append(int(shadow))
+    q += " ORDER BY ts DESC LIMIT ?"
+    args.append(max(1, min(int(limit), 1000)))
+    with _connect() as conn:
+        conn.row_factory = sqlite3.Row
+        rows = [dict(r) for r in conn.execute(q, args).fetchall()]
+    for r in rows:
+        for k in ("hints_json", "route_json", "scores_json", "excluded_json"):
+            r[k.removesuffix("_json")] = json.loads(r.pop(k) or "null")
+        r["shadow"] = bool(r["shadow"])
+    return rows
+
+
+def model_stats(hours: float = 24.0) -> dict[tuple[str, str], dict[str, Any]]:
+    """Per (endpoint, model) over ``hours``: calls, error rate, p50 latency,
+    output tokens per second, average tokens per call and the last
+    minute's calls and tokens (rate-limit headroom). The policy engine's
+    speed, reliability and cost inputs."""
+    now = time.time()
+    since = now - hours * 3600
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT endpoint, model, ok, status, latency_ms, prompt_tokens, completion_tokens, ts
+               FROM llm_calls WHERE ts >= ?""", (since,)).fetchall()
+    acc: dict[tuple[str, str], dict[str, Any]] = {}
+    for ep, model, ok, status, lat, pt, ct, ts in rows:
+        a = acc.setdefault((ep, model), {"calls": 0, "errors": 0, "lat": [], "tps": [],
+                                         "pt": 0, "ct": 0, "ok_calls": 0,
+                                         "calls_1m": 0, "tokens_1m": 0})
+        a["calls"] += 1
+        if ts >= now - 60:
+            a["calls_1m"] += 1
+            a["tokens_1m"] += (pt or 0) + (ct or 0)
+        if not ok:
+            # rate limits say nothing about the model's reliability
+            if str(status) != "429":
+                a["errors"] += 1
+            continue
+        a["ok_calls"] += 1
+        a["pt"] += pt or 0
+        a["ct"] += ct or 0
+        if lat:
+            a["lat"].append(lat)
+            if ct:
+                a["tps"].append(ct / (lat / 1000))
+    out = {}
+    for k, a in acc.items():
+        n = a["ok_calls"]
+        out[k] = {
+            "calls": a["calls"], "errors": a["errors"],
+            "error_rate": a["errors"] / a["calls"] if a["calls"] else 0.0,
+            "p50_ms": int(statistics.median(a["lat"])) if a["lat"] else None,
+            "tokens_per_s": round(statistics.median(a["tps"]), 1) if a["tps"] else None,
+            "avg_prompt_tokens": a["pt"] / n if n else None,
+            "avg_completion_tokens": a["ct"] / n if n else None,
+            "calls_1m": a["calls_1m"], "tokens_1m": a["tokens_1m"],
+        }
+    return out
+
+
+def class_token_averages(hours: float = 24.0 * 7) -> dict[str, tuple[float, float]]:
+    """task_class -> (avg prompt tokens, avg completion tokens) for
+    successful calls: the "typical call" the cost factor prices."""
+    since = time.time() - hours * 3600
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT task_class, AVG(prompt_tokens), AVG(completion_tokens)
+               FROM llm_calls WHERE ts >= ? AND ok = 1 AND prompt_tokens IS NOT NULL
+               GROUP BY task_class""", (since,)).fetchall()
+    return {c: (float(p or 0), float(o or 0)) for c, p, o in rows}
+
+
+def spend(hours: float = 24.0) -> dict[str, Any]:
+    """Estimated spend from token counts and each model's profile prices,
+    per class, per model and per day. Models with no price count as
+    unpriced (their calls are listed, their cost is not guessed)."""
+    from llm_config import store
+    since = time.time() - hours * 3600
+    with _connect() as conn:
+        rows = conn.execute(
+            """SELECT task_class, endpoint, model, date(ts, 'unixepoch', 'localtime'),
+                      COUNT(*), SUM(COALESCE(prompt_tokens, 0)), SUM(COALESCE(completion_tokens, 0))
+               FROM llm_calls WHERE ts >= ? GROUP BY 1, 2, 3, 4""", (since,)).fetchall()
+    profs = store.all_profiles(sorted({(ep, m) for _, ep, m, *_ in rows}))
+    by_class: dict[str, float] = {}
+    by_model: dict[str, dict[str, Any]] = {}
+    by_day: dict[str, float] = {}
+    total = 0.0
+    unpriced_calls = 0
+    for cls, ep, model, day, n, pt, ct in rows:
+        prof = profs[(ep, model)][0]
+        key = f"{ep}/{model}"
+        m = by_model.setdefault(key, {"endpoint": ep, "model": model, "calls": 0,
+                                      "prompt_tokens": 0, "completion_tokens": 0, "cost": None})
+        m["calls"] += n
+        m["prompt_tokens"] += pt
+        m["completion_tokens"] += ct
+        if prof.cost_in is None and prof.cost_out is None:
+            unpriced_calls += n
+            continue
+        cost = (pt * (prof.cost_in or 0) + ct * (prof.cost_out or 0)) / 1_000_000
+        m["cost"] = round((m["cost"] or 0) + cost, 6)
+        by_class[cls] = by_class.get(cls, 0.0) + cost
+        by_day[day] = by_day.get(day, 0.0) + cost
+        total += cost
+    return {
+        "hours": hours, "total": round(total, 4), "unpriced_calls": unpriced_calls,
+        "by_class": {k: round(v, 4) for k, v in sorted(by_class.items())},
+        "by_day": {k: round(v, 4) for k, v in sorted(by_day.items())},
+        "by_model": sorted(by_model.values(), key=lambda m: -(m["cost"] or 0)),
+    }

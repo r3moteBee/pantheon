@@ -101,7 +101,9 @@ def test_route_change_outside_the_api_rebuilds_the_cached_provider():
 
     mp.reset_provider()
     current = {"model": "deepseek"}
-    with patch("llm_config.store.resolve_route", side_effect=lambda tc: role(current["model"])):
+    # _manual_route is what both resolve_route and route_signature read in
+    # manual mode (the provider cache compares route_signature).
+    with patch("llm_config.store._manual_route", side_effect=lambda tc: role(current["model"])):
         with patch.object(get_settings(), "llm_route_recheck_seconds", 1e-9):
             assert mp.get_provider_for("code").model == "deepseek"
             current["model"] = "opus"       # e.g. another process wrote the vault

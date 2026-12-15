@@ -73,10 +73,18 @@ def stats(hours: float = 24 * 7) -> dict[str, Any]:
     for r in rows:
         by_class.setdefault(r["task_class"], []).append(r)
         by_rule.setdefault((r["task_class"], r["rule"]), []).append(r)
+    by_model: dict[tuple[str, str, str], list] = {}
+    for r in rows:
+        if r.get("endpoint") and r.get("model"):
+            by_model.setdefault((r["task_class"], r["endpoint"], r["model"]), []).append(r)
     return {
         "hours": hours,
         "total_turns": len(rows),
         "classes": [{"task_class": c, **_group_stats(rs)} for c, rs in sorted(by_class.items())],
+        # Per model within a class (most useful under auto routing, where
+        # the engine, not you, picked the model).
+        "models": [{"task_class": c, "endpoint": ep, "model": m, **_group_stats(rs)}
+                   for (c, ep, m), rs in sorted(by_model.items(), key=lambda kv: -len(kv[1]))],
         "rules": [{"task_class": c, "rule": rule, **_group_stats(rs)}
                   for (c, rule), rs in sorted(by_rule.items(), key=lambda kv: -len(kv[1]))],
     }
@@ -203,9 +211,60 @@ def recommendations(hours: float = 24 * 7) -> list[dict[str, Any]]:
                 + ("" if len(entries) > 1 else " and has no fallback — add one in Model routing")
                 + f". Last error: {pu.get('last_error') or '?'}")
 
+    _auto_recommendations(st, add)
+
     order = {"warn": 0, "info": 1}
     recs.sort(key=lambda r: order.get(r["severity"], 2))
     return recs
+
+
+def _auto_recommendations(st: dict[str, Any], add) -> None:
+    """Auto routing: models that do worse than their class (chat outcomes)
+    -> keep them off that class; models that fail a lot (any class) ->
+    switch them off in the registry. Only while auto mode is on."""
+    from llm_config import registry
+    from llm_config.policy import get_policy
+    from llm_config.usage import model_stats
+    pol = get_policy()
+    if pol.mode != "auto":
+        return
+    by_class: dict[str, list[dict]] = {}
+    for m in st.get("models", []):
+        by_class.setdefault(m["task_class"], []).append(m)
+    for task_class, models in by_class.items():
+        cp = pol.classes.get(task_class)
+        denied = set(cp.deny) if cp else set()
+        for m in models:
+            entry = f"{m['endpoint']}/{m['model']}"
+            if entry in denied or (m["scored"] or 0) < MIN_TURNS or m["problem_rate"] is None:
+                continue
+            others = [o for o in models if o is not m and (o["scored"] or 0) > 0 and o["problem_rate"] is not None]
+            n = sum(o["scored"] for o in others)
+            if n < MIN_TURNS:
+                continue
+            rest = sum(o["problem_rate"] * o["scored"] for o in others) / n
+            if m["problem_rate"] - rest > 0.15:
+                add(f"auto-deny-{task_class}-{entry}", "warn",
+                    f"{task_class}: {m['model']} does worse than the other models",
+                    f"Auto routing sent {m['scored']} {task_class} turns to {m['model']} on "
+                    f"{m['endpoint']}: {_pct(m['problem_rate'])} had problems, against {_pct(rest)} "
+                    f"for the other models in this class. Keep it off {task_class} (it stays "
+                    "available to other classes).",
+                    {"kind": "auto_deny", "task_class": task_class, "entry": entry})
+    try:
+        ms = model_stats(st["hours"])
+    except Exception:
+        ms = {}
+    for (endpoint, model), s in ms.items():
+        if (s.get("calls") or 0) < MIN_CALLS or (s.get("error_rate") or 0) < 0.2:
+            continue
+        row = registry.get_model(endpoint, model)
+        if row is None or row.auto is False:
+            continue
+        add(f"auto-off-{endpoint}/{model}", "warn", f"{model} fails often",
+            f"{model} on {endpoint} failed {_pct(s['error_rate'])} of {s['calls']} calls "
+            "(rate limits not counted). Switch it off for auto routing; manual routes keep it.",
+            {"kind": "auto_opt_out", "endpoint": endpoint, "model": model})
 
 
 def apply_recommendation(rec_id: str, hours: float = 24 * 7) -> dict[str, Any]:
@@ -229,6 +288,15 @@ def apply_recommendation(rec_id: str, hours: float = 24 * 7) -> dict[str, Any]:
         set_routes({c: [RouteEntry(**e) for e in es] for c, es in routes.items()})
         from models.provider import reset_provider
         reset_provider()
+    elif action["kind"] == "auto_deny":
+        from llm_config.policy import get_policy, set_policy
+        cp = get_policy().classes.get(action["task_class"])
+        cur = cp.model_dump(mode="json") if cp else {}
+        cur["deny"] = list(dict.fromkeys([*(cur.get("deny") or []), action["entry"]]))
+        set_policy({"classes": {action["task_class"]: cur}})
+    elif action["kind"] == "auto_opt_out":
+        from llm_config import registry
+        registry.set_opt_in(action["endpoint"], action["model"], False)
     else:
         raise ValueError(f"unknown action {action['kind']!r}")
     return rec

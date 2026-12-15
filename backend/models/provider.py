@@ -242,8 +242,23 @@ _EMBED_CACHE_SIZE = 512
 _EMBED_CACHE_MAX_CHARS = 2000
 
 
+def _rate_limit_headers(resp: Any) -> dict[str, str] | None:
+    """Rate-limit and Retry-After headers of a response, for the model
+    registry's health and headroom (None when the response has none)."""
+    try:
+        hdrs = resp.headers
+        out = {k.lower(): v for k, v in hdrs.items()
+               if k.lower().startswith(("x-ratelimit-", "anthropic-ratelimit-")) or k.lower() == "retry-after"}
+    except Exception:
+        return None
+    return out or None
+
+
 class ModelProvider:
     """Wraps any OpenAI-compatible LLM API for chat and embeddings."""
+
+    # Rate-limit headers of the last response (registry health input).
+    last_headers: dict[str, str] | None = None
 
     def __init__(
         self,
@@ -330,6 +345,7 @@ class ModelProvider:
                     headers=self._headers(),
                     json=payload,
                 ) as resp:
+                    self.last_headers = _rate_limit_headers(resp)
                     if resp.status_code >= 400:
                         # Read the body BEFORE the stream context unwinds —
                         # once raise_for_status escapes the `async with`, the
@@ -460,6 +476,7 @@ class ModelProvider:
         try:
             async with pooled_client(timeout=300.0) as client:
                 resp = await client.post(url, headers=self._headers(), json=payload)
+                self.last_headers = _rate_limit_headers(resp)
                 if resp.status_code >= 400:
                     msg = _format_llm_error(resp.status_code, resp.text)
                     logger.error(msg)
@@ -729,15 +746,18 @@ class RoutedProvider:
     candidates. Attribute access (model, base_url, api_key, …) reflects the
     primary candidate so existing call sites keep working."""
 
-    def __init__(self, task_class: str, candidates: list[tuple[ModelProvider, str]]):
+    def __init__(self, task_class: str, candidates: list[tuple[ModelProvider, str]],
+                 *, resolution_id: str | None = None):
         if not candidates:
             raise ValueError("RoutedProvider needs at least one candidate")
         self.task_class = task_class
         self._candidates = candidates  # [(provider, endpoint_name)]
+        # Auto routing: the route_resolutions row this route came from.
+        self.resolution_id = resolution_id
 
     # Primary's attributes (model, base_url, api_key, embedding_model, …)
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("__") or name == "_candidates":
+        if name.startswith("__") or name in ("_candidates", "resolution_id"):
             raise AttributeError(name)
         return getattr(self._candidates[0][0], name)
 
@@ -756,7 +776,16 @@ class RoutedProvider:
             status=None if status is None else str(status), error=error,
             prompt_tokens=(usage or {}).get("prompt_tokens"),
             completion_tokens=(usage or {}).get("completion_tokens"),
+            resolution_id=self.resolution_id,
         )
+        # Registry health: circuit breaker, rate limits, missing models.
+        try:
+            from llm_config import registry
+            prov = next((p for p, ep in self._candidates if ep == endpoint and p.model == model), None)
+            registry.record_call(endpoint, model, ok=ok, status=status, error=error,
+                                 headers=getattr(prov, "last_headers", None))
+        except Exception:
+            logger.debug("registry health update failed", exc_info=True)
 
     async def chat_complete(self, messages: list[dict[str, Any]],
                             tools: list[dict] | None = None,
@@ -847,44 +876,86 @@ class RoutedProvider:
         raise last_exc or RuntimeError("no candidates")
 
 
-# Cache per task class. Cleared by reset_provider().
-_role_cache: dict[str, Any] = {}
-# task class -> (signature of the stored route it was built from, last check)
-_route_sig: dict[str, tuple[Any, float]] = {}
+class BlockedProvider:
+    """Stands in for a route when auto routing found no model the call may
+    use (its sensitivity allows no opted-in model). Every call fails with
+    the reason instead of going somewhere it may not."""
+
+    def __init__(self, task_class: str, error: Exception):
+        self.task_class = task_class
+        self.error = error
+        self.model = ""
+        self.base_url = ""
+        self.api_key = ""
+        self.embedding_model = ""
+        self.candidates: list[tuple[str, str]] = []
+        self.resolution_id = None
+
+    async def chat(self, messages, tools=None, stream=True, extra_body=None):
+        yield {"type": "error", "message": str(self.error), "status": "blocked"}
+
+    async def chat_complete(self, messages, tools=None, extra_body=None):
+        raise self.error
+
+    async def generate_image(self, prompt: str, **kw: Any):
+        raise self.error
+
+    async def embed(self, text: str):
+        raise self.error
 
 
-def _route_signature(task_class: str) -> Any:
-    from llm_config.store import resolve_route
+# Cache per (task class, mode, hints). Cleared by reset_provider().
+_role_cache: dict[Any, Any] = {}
+# cache key -> (signature of the route it was built from, last check)
+_route_sig: dict[Any, tuple[Any, float]] = {}
+
+
+def _route_signature(task_class: str, hints: Any = None) -> Any:
+    from llm_config.store import route_signature
     try:
-        return tuple((r.endpoint_name, r.base_url, r.model, r.api_key) for r in resolve_route(task_class))
+        return route_signature(task_class, hints)
     except Exception:
         return None
 
 
-def _route_changed(task_class: str) -> bool:
+def _route_changed(key: Any, task_class: str, hints: Any = None) -> bool:
     """True when the stored route no longer matches the cached provider.
     reset_provider() covers changes made through the API; this catches the
     rest (another process writing the vault, a restore) - the cache used to
-    keep serving the old model while the router reported the new one."""
+    keep serving the old model while the router reported the new one.
+    In auto mode the signature carries the policy, registry and health
+    versions, so a refresh or a health flip rebuilds the route."""
     every = get_settings().llm_route_recheck_seconds
-    sig, checked = _route_sig.get(task_class, (None, 0.0))
+    sig, checked = _route_sig.get(key, (None, 0.0))
     if every <= 0 or _time.monotonic() - checked < every:
         return False
-    current = _route_signature(task_class)
-    _route_sig[task_class] = (sig, _time.monotonic())
+    current = _route_signature(task_class, hints)
+    _route_sig[key] = (sig, _time.monotonic())
     return current != sig
 
 
-def _build_route(task_class: str) -> RoutedProvider | None:
+def _build_route(task_class: str, hints: Any = None) -> RoutedProvider | BlockedProvider | None:
+    from llm_config import context
     from llm_config.store import resolve_route
-    chain = resolve_route(task_class)
+    try:
+        chain = resolve_route(task_class, hints)
+    except Exception as e:
+        from llm_config.auto import RouteBlocked
+        if isinstance(e, RouteBlocked):
+            logger.warning("%s: %s", task_class, e)
+            return BlockedProvider(task_class, e)
+        raise
     if not chain:
         return None
+    resolution_id = None
+    if context.effective_mode(task_class)[0] == "auto":
+        from llm_config import auto
+        resolution_id = auto.last_resolution_id(task_class, hints)
     return RoutedProvider(task_class, [
         (ModelProvider(base_url=rr.base_url, api_key=rr.api_key,
                        model=rr.model, embedding_model=rr.model), rr.endpoint_name)
         for rr in chain
-    ])
+    ], resolution_id=resolution_id)
 
 
 def _effective_finish(finish: str | None, usage: dict | None, max_tokens: Any,
@@ -938,7 +1009,7 @@ def _fallback_embedder() -> "ModelProvider":
     return prov
 
 
-def get_provider_for(task_class: str) -> RoutedProvider | ModelProvider | None:
+def get_provider_for(task_class: str, hints: Any = None) -> RoutedProvider | ModelProvider | BlockedProvider | None:
     """Provider for a task class.
 
     - agent/code/extract/summarize: always returns something (classes
@@ -947,18 +1018,35 @@ def get_provider_for(task_class: str) -> RoutedProvider | ModelProvider | None:
     - vision/image_gen/rerank: None when unconfigured.
     - embed: the single configured ModelProvider (no fallback — mixing
       embedding models would corrupt stored vectors), else settings.
+
+    In auto mode (llm_config/policy.py, or the call's routing context)
+    the route comes from the policy engine for ``hints`` (RouteHints;
+    default: what the current routing context and class defaults say).
+    When the call's sensitivity allows no model it gets a BlockedProvider
+    whose calls fail with the reason - never the settings fallback.
     """
-    if task_class in _role_cache and not _route_changed(task_class):
-        return _role_cache[task_class]
-    routed = _build_route(task_class)
+    from llm_config import context
+    mode, _src = context.effective_mode(task_class)
+    if mode == "auto" or task_class not in ("embed", "rerank"):
+        hints = hints or context.hints_for(task_class)
+    key: Any = (task_class, "auto", hints.key()) if mode == "auto" else (task_class, "manual")
+    if mode != "auto" and hints is not None:
+        try:
+            from llm_config import auto
+            auto.maybe_shadow(task_class, hints, None)
+        except Exception:
+            logger.debug("shadow resolution failed", exc_info=True)
+    if key in _role_cache and not _route_changed(key, task_class, hints):
+        return _role_cache[key]
+    routed = _build_route(task_class, hints)
     if task_class in ("embed", "rerank"):
         prov: Any = routed._candidates[0][0] if routed else (_fallback_embedder() if task_class == "embed" else None)
-    elif task_class in ("vision", "image_gen"):
+    elif task_class in ("vision", "image_gen") or isinstance(routed, BlockedProvider):
         prov = routed
     else:
         prov = routed or ModelProvider()
-    _role_cache[task_class] = prov
-    _route_sig[task_class] = (_route_signature(task_class), _time.monotonic())
+    _role_cache[key] = prov
+    _route_sig[key] = (_route_signature(task_class, hints), _time.monotonic())
     return prov
 
 
@@ -994,3 +1082,9 @@ def reset_provider() -> None:
     profiles change so the next lookup rebuilds."""
     _role_cache.clear()
     _route_sig.clear()
+    try:
+        from llm_config import auto, registry
+        auto.clear_cache()
+        registry.invalidate()
+    except Exception:
+        logger.debug("auto-route cache clear failed", exc_info=True)

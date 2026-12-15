@@ -124,12 +124,95 @@ async def _build_agent(
 
 # ── Per-turn model routing (llm_config/router.py) ─────────────────────
 
-async def _route_turn(agent, message: str, session_id: str, skill_name: str | None):
+# Per-conversation routing settings live in the conversation's metadata
+# under "routing": {mode: "auto"|"manual"|None, model: {endpoint, model}|None,
+# sensitivity, urgency}. None / missing = follow the global setting.
+_ROUTING_KEYS = ("mode", "model", "sensitivity", "urgency")
+
+
+async def get_conversation_routing(session_id: str) -> dict[str, Any]:
+    from memory.episodic import EpisodicMemory
+    try:
+        conv = await EpisodicMemory().get_conversation(session_id)
+        meta = json.loads(conv["metadata"]) if (conv and conv.get("metadata")) else {}
+    except Exception:
+        logger.debug("conversation routing read failed", exc_info=True)
+        meta = {}
+    r = meta.get("routing") if isinstance(meta, dict) else None
+    return {k: (r or {}).get(k) for k in _ROUTING_KEYS}
+
+
+def validate_conversation_routing(block: dict[str, Any]) -> dict[str, Any]:
+    """Raises ValueError. ``model`` (one tool-capable model for the whole
+    conversation) only with mode "manual"."""
+    from llm_config import context, store
+    unknown = set(block) - set(_ROUTING_KEYS)
+    if unknown:
+        raise ValueError(f"unknown routing field(s): {', '.join(sorted(unknown))}")
+    out = {k: block.get(k) for k in _ROUTING_KEYS}
+    context.validate_block({k: out[k] for k in ("mode", "sensitivity", "urgency") if out[k] is not None},
+                           source="conversation")
+    m = out.get("model")
+    if m is not None:
+        if out.get("mode") != "manual":
+            raise ValueError("a single model needs mode 'manual'")
+        if not isinstance(m, dict) or not m.get("endpoint") or not m.get("model"):
+            raise ValueError("model must be {endpoint, model}")
+        if m["endpoint"] not in {e.name for e in store.list_endpoints()}:
+            raise ValueError(f"unknown endpoint {m['endpoint']!r}")
+        if not store.get_profile(m["endpoint"], m["model"]).tools:
+            raise ValueError(f"{m['model']} isn't marked tool-capable")
+        out["model"] = {"endpoint": m["endpoint"], "model": m["model"]}
+    return out
+
+
+async def set_conversation_routing(session_id: str, block: dict[str, Any],
+                                   project_id: str | None = None) -> dict[str, Any]:
+    from memory.episodic import EpisodicMemory
+    clean = validate_conversation_routing(block)
+    await EpisodicMemory().merge_conversation_metadata(session_id, {"routing": clean},
+                                                       project_id=project_id or "default")
+    return clean
+
+
+def _routing_context(conv: dict[str, Any]):
+    from llm_config import context
+    if not any(conv.get(k) for k in ("mode", "sensitivity", "urgency")):
+        return None
+    return context.RoutingContext(
+        mode=conv.get("mode"), mode_source="conversation" if conv.get("mode") else "global",
+        sensitivity=conv.get("sensitivity"), urgency=conv.get("urgency"))
+
+
+def _single_model_provider(entry: dict[str, str]):
+    from llm_config.store import entries_to_resolved
+    from models.provider import ModelProvider, RoutedProvider
+    chain = entries_to_resolved([entry])
+    if not chain:
+        return None
+    rr = chain[0]
+    return RoutedProvider("agent", [(ModelProvider(base_url=rr.base_url, api_key=rr.api_key, model=rr.model,
+                                                   embedding_model=rr.model), rr.endpoint_name)])
+
+
+async def _route_turn(agent, message: str, session_id: str, skill_name: str | None,
+                      conv: dict[str, Any] | None = None):
     """Pick this turn's task class and point the agent at its provider.
     Runs before agent.chat so the model never changes inside a tool loop.
-    Any router failure leaves the agent on its default (agent) provider."""
+    Any router failure leaves the agent on its default (agent) provider.
+
+    The conversation's routing settings apply: one fixed model (manual),
+    or auto routing with this turn's hints (token estimate, image)."""
+    from llm_config import context
     from llm_config import router as chat_router
-    from models.provider import get_provider_for
+    from models.provider import BlockedProvider, get_provider_for
+    conv = conv or {}
+    if conv.get("mode") == "manual" and conv.get("model"):
+        prov = _single_model_provider(conv["model"])
+        if prov is not None:
+            agent.provider = prov
+            return chat_router.RouteDecision("agent", "model", "this conversation uses one model",
+                                             endpoint=conv["model"]["endpoint"], model=conv["model"]["model"])
     try:
         skill = get_skill_registry().get(skill_name) if skill_name else None
         try:
@@ -143,7 +226,20 @@ async def _route_turn(agent, message: str, session_id: str, skill_name: str | No
     except Exception:
         logger.exception("chat router failed — using agent class")
         return None
-    if decision.task_class != "agent":
+    auto_mode = context.effective_mode(decision.task_class)[0] == "auto"
+    if auto_mode:
+        hints = context.hints_for(decision.task_class, est_tokens=decision.est_tokens,
+                                  need_vision=chat_router.has_images(message))
+        prov = get_provider_for(decision.task_class, hints)
+        if prov is not None:
+            agent.provider = prov
+            cands = getattr(prov, "candidates", None) or []
+            if cands:
+                decision.endpoint, decision.model = cands[0]
+            decision.resolution_id = getattr(prov, "resolution_id", None)
+            if isinstance(prov, BlockedProvider):
+                decision.notes.append("blocked: no model allowed for this sensitivity")
+    elif decision.task_class != "agent":
         prov = get_provider_for(decision.task_class)
         if prov is not None:
             agent.provider = prov
@@ -169,6 +265,7 @@ def _finish_route(decision, served: list, session_id: str, message: str,
         reason=decision.public()["reason"], endpoint=decision.endpoint, model=decision.model,
         served_model=served_model, message_chars=len(message or ""), est_tokens=decision.est_tokens,
         decision_id=decision_id, outcome=outcome,
+        resolution_id=getattr(decision, "resolution_id", None),
     )
     chat_router.remember_decision(session_id, decision_id, decision.task_class)
     route = decision.public()
@@ -185,13 +282,22 @@ async def _stream_turn(agent, message: str, session_id: str, send, *,
     disconnect (send drops silently) so pending tool calls finish and the
     reply is still saved. Records the turn's outcome for tuning."""
     import time as _time
+    from llm_config import context as routing_context
     from llm_config import router as chat_router
     from models.provider import served_models
     try:
         chat_router.note_user_message(session_id, message)
     except Exception:
         logger.debug("correction check failed", exc_info=True)
-    decision = await _route_turn(agent, message, session_id, skill_name)
+    conv = await get_conversation_routing(session_id)
+    # The conversation's mode/sensitivity/urgency hold for the whole turn,
+    # including the agent's own sub-calls (summaries, extraction).
+    ctx_token = routing_context.set_for_task(_routing_context(conv))
+    try:
+        decision = await _route_turn(agent, message, session_id, skill_name, conv)
+    except BaseException:
+        routing_context.reset(ctx_token)
+        raise
     if decision is not None:
         await send({"type": "model_route", **decision.public()})
     served: list = []
@@ -226,6 +332,7 @@ async def _stream_turn(agent, message: str, session_id: str, send, *,
             await send(event)
     finally:
         served_models.reset(token)
+        routing_context.reset(ctx_token)
         if not finished:
             outcome.setdefault("latency_ms", int((_time.monotonic() - started) * 1000))
             if not outcome["stream_error"] and decision is not None:
@@ -599,6 +706,18 @@ async def websocket_chat(websocket: WebSocket) -> None:
                     spawn(_run_background_extraction(memory, project_id, session_id), name="extraction")
             return
 
+        # Conversation routing from the composer (auto/manual, one model,
+        # sensitivity, urgency).
+        if isinstance(data.get("routing"), dict):
+            try:
+                clean = await set_conversation_routing(session_id, data["routing"], project_id)
+            except ValueError as e:
+                await _send({"type": "error", "message": str(e)})
+                return
+            await _send({"type": "conversation_routing", "session_id": session_id, "routing": clean})
+            if not (data.get("message") or "").strip():
+                return
+
         # Model pin from the chat UI's picker ("auto" clears it).
         if data.get("model_class") is not None:
             from llm_config import router as chat_router
@@ -945,3 +1064,51 @@ async def _run_background_extraction(
             )
     except Exception as e:
         logger.warning("Background extraction failed: %s", e)
+
+
+# ── Conversation routing (auto/manual, one model, sensitivity) ───────────
+
+class ConversationRoutingRequest(BaseModel):
+    mode: str | None = None
+    model: dict[str, str] | None = None
+    sensitivity: str | None = None
+    urgency: str | None = None
+
+
+def _routing_view(session_id: str | None, conv: dict[str, Any]) -> dict[str, Any]:
+    from llm_config import context
+    from llm_config.policy import get_policy
+    pol = get_policy()
+    return {"session_id": session_id, "routing": conv,
+            "effective": {"mode": conv.get("mode") or pol.mode,
+                          "sensitivity": conv.get("sensitivity") or pol.default_sensitivity,
+                          "urgency": conv.get("urgency") or "normal"},
+            "global_mode": pol.mode, "sensitivities": list(context.SENSITIVITIES),
+            "default_sensitivity": pol.default_sensitivity,
+            # Which data zones each sensitivity allows in auto mode, so the
+            # control can warn when one fixed model sits outside them.
+            "sensitivity_zones": {k: list(v) for k, v in pol.sensitivity_zones.items()},
+            # The chat shows its routing control once auto routing has been
+            # set up (or this conversation has its own setting).
+            "auto_configured": bool(pol.mode == "auto" or pol.shadow or pol.pins_seeded)}
+
+
+@router.get("/chat/routing")
+async def get_new_chat_routing() -> dict[str, Any]:
+    """The routing control's defaults for a chat that has no session yet."""
+    return _routing_view(None, {k: None for k in _ROUTING_KEYS})
+
+
+@router.get("/chat/sessions/{session_id}/routing")
+async def get_session_routing(session_id: str) -> dict[str, Any]:
+    return _routing_view(session_id, await get_conversation_routing(session_id))
+
+
+@router.put("/chat/sessions/{session_id}/routing")
+async def put_session_routing(session_id: str, req: ConversationRoutingRequest,
+                              project_id: str | None = None) -> dict[str, Any]:
+    try:
+        clean = await set_conversation_routing(session_id, req.model_dump(), project_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"session_id": session_id, "routing": clean}

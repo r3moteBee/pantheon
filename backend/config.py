@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     # routes, so changes made outside the API (another process, a restore)
     # take effect without a restart. 0 = only on reset_provider().
     llm_route_recheck_seconds: float = 10.0
+    # Auto routing: re-list every endpoint's models this often (hours, 0 = only at startup).
+    llm_registry_refresh_hours: float = 6.0
 
     # Security
     vault_master_key: str = "dev-key-change-in-production-32x"

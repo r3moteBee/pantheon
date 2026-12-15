@@ -660,10 +660,10 @@ class EpisodicMemory:
         return cursor.rowcount > 0
 
     async def merge_conversation_metadata(
-        self, session_id: str, metadata: dict[str, Any],
+        self, session_id: str, metadata: dict[str, Any], project_id: str = "default",
     ) -> None:
         """Merge ``metadata`` into a conversation's metadata JSON. Creates
-        the conversation row (project 'default', title 'New Chat') when it
+        the conversation row (in ``project_id``, title 'New Chat') when it
         doesn't exist yet."""
         now = _now_iso()
         with self._connect() as conn:
@@ -675,7 +675,7 @@ class EpisodicMemory:
                 conn.execute(
                     "INSERT INTO conversations (id, project_id, session_id, title, "
                     "created_at, updated_at, metadata) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (session_id, "default", session_id, "New Chat", now, now,
+                    (session_id, project_id or "default", session_id, "New Chat", now, now,
                      json.dumps(metadata)),
                 )
             else:

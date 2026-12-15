@@ -24,6 +24,25 @@ class CreateJobRequest(BaseModel):
     timeout_seconds: int | None = None
     max_attempts: int = 1
     schedule_id: str | None = None
+    # Per-task routing override: {"mode": "auto"|"manual", "profile",
+    # "sensitivity", "urgency"}. Without it the task follows the global
+    # routing setting (llm_config/policy.py).
+    routing: dict[str, Any] | None = None
+
+
+ROUTING_PAYLOAD_KEY = "_routing"
+
+
+def routing_payload(block: dict[str, Any] | None) -> dict[str, Any]:
+    """Validated routing block as a payload fragment (HTTP 400 if bad)."""
+    if not block:
+        return {}
+    from llm_config import context
+    try:
+        context.validate_block(block, source="api")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {ROUTING_PAYLOAD_KEY: {k: v for k, v in block.items() if v is not None}}
 
 
 @router.get("/jobs")
@@ -80,10 +99,12 @@ async def create_job(req: CreateJobRequest) -> dict[str, Any]:
             status_code=400,
             detail=f"job_type must be one of {', '.join(CREATABLE_JOB_TYPES)}",
         )
+    payload = dict(req.payload or {})
+    payload.update(routing_payload(req.routing))
     return get_store().create(
         job_type=req.job_type, project_id=req.project_id,
         title=req.title, description=req.description,
-        payload=req.payload, timeout_seconds=req.timeout_seconds,
+        payload=payload or req.payload, timeout_seconds=req.timeout_seconds,
         max_attempts=req.max_attempts, schedule_id=req.schedule_id,
     )
 

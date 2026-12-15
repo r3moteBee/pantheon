@@ -149,7 +149,12 @@ embed, rerank) routed to a configured endpoint/model with fallbacks. In web chat
 (quick for short no-tool messages, code for coding, vision for images the agent model can't see, else agent); the
 model that answered is shown under each reply. The user pins one with `/model <agent|quick|code|long_context|vision|auto>`
 (also listed in the chat's / menu; a Mode chip above the input shows the pin, its x returns to auto); routes are set
-in Settings -> LLMs.
+in Settings -> LLMs. Auto routing is off unless the user turns it on (Settings -> LLMs -> Model registry and Auto
+routing): then each class's route is built from the models the user opted in, scored by a routing profile (Balanced,
+Frugal, Private, Urgent or their own), with pinned models first. A conversation can stay manual or use one fixed model
+(the Routing control above the chat input), and an API task can send its own routing block. Sensitivity (public,
+internal, confidential, restricted) is a hard limit: a restricted call only goes to local models and fails rather
+than reach a cloud model. embed and rerank never auto-route.
 
 **GitHub.** Needs a personal access token (Connections page -> GitHub) and a repo folder linked to a GitHub repo
 (Artifacts page: Connect GitHub repo, or publish a repo folder). With exactly one linked repo folder the `github` tool
@@ -271,6 +276,16 @@ def _instance_section() -> str:
             lines.append(f"- Routing warning: {w}")
     except Exception as e:
         logger.debug("routing unavailable: %s", e)
+    try:
+        from llm_config import registry as _reg
+        from llm_config.policy import get_policy as _get_policy
+        _pol = _get_policy()
+        _rows = _reg.list_models()
+        _on = sum(1 for r in _rows if r.opted_in and r.present)
+        lines.append(f"- Auto routing: {_pol.mode}{' (shadow: logging what it would pick)' if _pol.shadow else ''}; "
+                     f"{_on} of {len(_rows)} listed models opted in; default sensitivity {_pol.default_sensitivity}.")
+    except Exception as e:
+        logger.debug("auto routing state unavailable: %s", e)
     try:
         from llm_config import router as _r
         rc = _r.get_config()

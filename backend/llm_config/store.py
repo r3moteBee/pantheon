@@ -12,16 +12,23 @@ Layout in the vault:
                               from llm_role_mapping (llm_routes_migrated_v1).
   - llm_model_profiles        JSON object: "endpoint/model" -> user-edited
                               capability profile (else known_models guess)
+  - llm_auto_policy           auto-routing policy (llm_config/policy.py)
+
+The live model list per endpoint (presence, opt-in, health) is NOT here:
+it lives in data/db/llm_registry.db (llm_config/registry.py).
 """
 from __future__ import annotations
+import ipaddress
 import json
 import logging
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from secrets.vault import get_vault
 from llm_config.models import (
-    EndpointPublic, EndpointWithKey, ModelProfile, RoleAssignment, ROLES,
-    ROLE_TO_CLASS, RouteEntry, TASK_CLASSES,
+    ENDPOINT_ROUTING_FIELDS, EndpointPublic, EndpointWithKey, ModelProfile,
+    NEVER_AUTO, RoleAssignment, ROLES, ROLE_TO_CLASS, RouteEntry, RouteHints,
+    SavedEndpoint, TASK_CLASSES,
 )
 
 logger = logging.getLogger(__name__)
@@ -78,6 +85,7 @@ def list_endpoints() -> list[EndpointPublic]:
                 base_url=it.get("base_url", ""),
                 api_type=it.get("api_type", "openai"),
                 api_key_set=key_set,
+                **{k: it[k] for k in ENDPOINT_ROUTING_FIELDS if it.get(k) is not None},
             ))
         except Exception as e:
             logger.warning("skipping malformed endpoint %r: %s", it, e)
@@ -93,22 +101,98 @@ def save_endpoint(payload: EndpointWithKey) -> EndpointPublic:
     vault = get_vault()
     raw = vault.get_secret(ENDPOINTS_KEY) or "[]"
     items = json.loads(raw) if raw else []
+    previous = next((i for i in items if i.get("name") == payload.name), None)
     # Remove existing entry with same name (update).
     items = [i for i in items if i.get("name") != payload.name]
-    items.append({
+    entry: dict = {
         "name": payload.name,
         "base_url": payload.base_url,
         "api_type": payload.api_type,
-    })
+    }
+    # Auto-routing fields: a field the request left out keeps its stored
+    # value, so the plain endpoint form never resets an opt-in.
+    for k in ENDPOINT_ROUTING_FIELDS:
+        if k in payload.model_fields_set:
+            v = getattr(payload, k)
+        else:
+            v = (previous or {}).get(k)
+        if v is not None:
+            entry[k] = v
+    items.append(entry)
     vault.set_secret(ENDPOINTS_KEY, json.dumps(items))
     if payload.api_key is not None:
         vault.set_secret(key_secret_name(payload.name), payload.api_key)
     return EndpointPublic(
-        name=payload.name,
-        base_url=payload.base_url,
-        api_type=payload.api_type,
+        **{k: v for k, v in entry.items()},
         api_key_set=bool(payload.api_key) or bool(vault.get_secret(key_secret_name(payload.name))),
     )
+
+
+def update_endpoint_routing(name: str, fields: dict) -> EndpointPublic:
+    """Change only the auto-routing fields of a saved endpoint (locality,
+    data_zone, jurisdiction, opted_in, admit_new). A None value clears the
+    field back to its default/guess."""
+    unknown = set(fields) - set(ENDPOINT_ROUTING_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown endpoint routing field(s): {', '.join(sorted(unknown))}")
+    vault = get_vault()
+    items = json.loads(vault.get_secret(ENDPOINTS_KEY) or "[]")
+    for it in items:
+        if it.get("name") == name:
+            merged = {**it, **fields}
+            # Validate through the model (literals, lengths).
+            SavedEndpoint(**{k: v for k, v in merged.items() if k in SavedEndpoint.model_fields})
+            for k, v in fields.items():
+                if v is None:
+                    it.pop(k, None)
+                else:
+                    it[k] = v
+            vault.set_secret(ENDPOINTS_KEY, json.dumps(items))
+            break
+    else:
+        raise KeyError(name)
+    return next(e for e in list_endpoints() if e.name == name)
+
+
+# ── Locality / data zone (auto routing) ─────────────────────────────
+
+_LOCAL_SUFFIXES = (".local", ".lan", ".home", ".internal", ".home.arpa", ".ts.net", ".localhost")
+
+
+def guess_locality(base_url: str) -> str:
+    """local for localhost, a private/link-local/CGNAT (tailnet) address,
+    a .local/.lan/.internal/.ts.net name or a single-label host (a docker
+    service name); else cloud."""
+    host = (urlparse(base_url or "").hostname or "").lower().rstrip(".")
+    if not host:
+        return "cloud"
+    if host == "localhost" or host.endswith(_LOCAL_SUFFIXES):
+        return "local"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "local" if "." not in host else "cloud"
+    if ip.is_loopback or ip.is_private or ip.is_link_local:
+        return "local"
+    if ip.version == 4 and ip in ipaddress.ip_network("100.64.0.0/10"):   # tailscale / CGNAT
+        return "local"
+    return "cloud"
+
+
+def effective_locality(ep: SavedEndpoint) -> str:
+    return ep.locality or guess_locality(ep.base_url)
+
+
+def effective_data_zone(ep: SavedEndpoint) -> str:
+    if ep.data_zone:
+        return ep.data_zone
+    return "local" if effective_locality(ep) == "local" else "public_cloud"
+
+
+def effective_admit_new(ep: SavedEndpoint) -> bool:
+    if ep.admit_new is not None:
+        return ep.admit_new
+    return effective_locality(ep) == "local"
 
 
 def delete_endpoint(name: str) -> None:
@@ -134,6 +218,11 @@ def delete_endpoint(name: str) -> None:
     if scrubbed != routes:
         vault.set_secret(ROUTES_KEY, json.dumps(scrubbed))
     record_advertised(name, {})
+    try:
+        from llm_config import registry
+        registry.forget_endpoint(name)
+    except Exception:
+        logger.warning("registry cleanup for %s failed", name, exc_info=True)
 
 
 def get_endpoint_api_key(name: str) -> str | None:
@@ -272,18 +361,20 @@ def route_warnings(routes: dict[str, list[dict[str, str]]] | None = None) -> lis
     return warnings
 
 
-def resolve_route(task_class: str) -> list[ResolvedRole]:
-    """Ordered candidates for a task class, following inheritance
-    (code -> agent, extract -> summarize -> agent) when a class is empty.
-    Entries whose endpoint no longer exists are skipped."""
-    if task_class not in TASK_CLASSES:
-        raise ValueError(f"unknown task class {task_class!r}")
+def _manual_route(task_class: str) -> list[ResolvedRole]:
+    """The stored route for a class, following inheritance (code -> agent,
+    extract -> summarize -> agent) when a class is empty. Entries whose
+    endpoint no longer exists are skipped."""
     routes = get_routes()
     cls: str | None = task_class
     entries: list[dict[str, str]] = []
     while cls and not entries:
         entries = routes.get(cls) or []
         cls = TASK_CLASSES[cls]["inherits"]
+    return entries_to_resolved(entries)
+
+
+def entries_to_resolved(entries: list[dict[str, str]]) -> list[ResolvedRole]:
     endpoints = {e.name: e for e in list_endpoints()}
     out: list[ResolvedRole] = []
     for e in entries:
@@ -298,6 +389,63 @@ def resolve_route(task_class: str) -> list[ResolvedRole]:
             endpoint_name=ep.name,
         ))
     return out
+
+
+def resolve_route(task_class: str, hints: RouteHints | None = None) -> list[ResolvedRole]:
+    """Ordered candidates for a task class.
+
+    Manual mode (the default): the stored route, exactly as before
+    (``_manual_route``). Auto mode (llm_config/policy.py, per call through
+    llm_config/context.py): the policy engine builds the route from the
+    model registry (llm_config/auto.py) and may raise ``auto.RouteBlocked``
+    when the call's sensitivity allows no model. embed and rerank are
+    always manual. With shadow mode on, a manual call also asks the engine
+    what it would have built and logs it (nothing else changes)."""
+    if task_class not in TASK_CLASSES:
+        raise ValueError(f"unknown task class {task_class!r}")
+    from llm_config import context as _ctx
+    mode, _source = _ctx.effective_mode(task_class)
+    if mode == "auto":
+        from llm_config import auto
+        return auto.resolve_chain(task_class, hints)
+    chain = _manual_route(task_class)
+    if task_class not in NEVER_AUTO:
+        try:
+            from llm_config import auto
+            auto.maybe_shadow(task_class, hints, chain)
+        except Exception:
+            logger.debug("shadow resolution failed", exc_info=True)
+    return chain
+
+
+def effective_route(task_class: str, hints: RouteHints | None = None) -> list[dict[str, str]]:
+    """The class's OWN route as [{endpoint, model}] — no inheritance in
+    manual mode (the chat router's "is this class configured" check); the
+    engine's route in auto mode ([] when blocked)."""
+    from llm_config import context as _ctx
+    mode, _ = _ctx.effective_mode(task_class)
+    if mode != "auto":
+        return list(get_routes().get(task_class) or [])
+    from llm_config import auto
+    try:
+        chain = auto.resolve_chain(task_class, hints)
+    except auto.RouteBlocked:
+        return []
+    return [{"endpoint": r.endpoint_name, "model": r.model} for r in chain]
+
+
+def route_signature(task_class: str, hints: RouteHints | None = None):
+    """Cheap fingerprint of what resolve_route would return now, for the
+    provider cache. Manual: the stored entries (+ keys/URLs). Auto: the
+    policy, registry and health versions plus the hints, so a refresh, a
+    setting change or a health flip rebuilds the route."""
+    from llm_config import context as _ctx
+    mode, _ = _ctx.effective_mode(task_class)
+    if mode == "auto":
+        from llm_config import auto
+        return ("auto",) + auto.signature(task_class, hints)
+    return ("manual",) + tuple((r.endpoint_name, r.base_url, r.model, r.api_key)
+                               for r in _manual_route(task_class))
 
 
 # ── Model profiles ───────────────────────────────────────────────
@@ -316,25 +464,55 @@ def _stored_profiles() -> dict[str, dict]:
 
 
 def get_profile(endpoint: str, model: str) -> ModelProfile:
-    """Precedence: a user edit, else what the endpoint advertises (layered
-    over the name-based guess for fields it didn't state), else the guess."""
-    stored = _stored_profiles().get(_profile_key(endpoint, model))
-    if stored:
-        try:
-            return ModelProfile(**{**stored, "source": "user"})
-        except Exception:
-            pass
+    """Per field: a user edit, else what the endpoint advertises, else the
+    name-based guess. ``source`` is the strongest layer present (user,
+    endpoint, known, unknown); profile_sources() gives it per field."""
+    return _layered_profile(endpoint, model)[0]
+
+
+def profile_sources(endpoint: str, model: str) -> dict[str, str]:
+    """Field -> "user" | "endpoint" | "guess" | "unknown"."""
+    return _layered_profile(endpoint, model)[1]
+
+
+def _layered_profile(endpoint: str, model: str,
+                     *, stored_all: dict | None = None,
+                     advertised_all: dict | None = None) -> tuple[ModelProfile, dict[str, str]]:
     from llm_config.known_models import guess_profile
+    key = _profile_key(endpoint, model)
     guess = guess_profile(model)
-    adv = _advertised().get(_profile_key(endpoint, model))
-    if adv:
-        fields = {k: v for k, v in adv.items() if k in _ADVERTISABLE}
-        if fields:
-            return guess.model_copy(update={**fields, "source": "endpoint"})
-    return guess
+    fields = guess.model_dump(exclude={"source"})
+    base = "guess" if guess.source == "known" else "unknown"
+    guessed = guess.model_dump(exclude={"source"}, exclude_defaults=True)
+    sources = {k: (base if k in guessed else "unknown") for k in fields}
+    adv = (advertised_all if advertised_all is not None else _advertised()).get(key) or {}
+    adv_fields = {k: v for k, v in adv.items() if k in _ADVERTISABLE and v is not None}
+    for k, v in adv_fields.items():
+        fields[k] = v
+        sources[k] = "endpoint"
+    stored = (stored_all if stored_all is not None else _stored_profiles()).get(key) or {}
+    user_fields = {k: v for k, v in stored.items()
+                   if k in fields and k != "source" and v is not None}
+    for k, v in user_fields.items():
+        fields[k] = v
+        sources[k] = "user"
+    source = "user" if stored else "endpoint" if adv_fields else guess.source
+    try:
+        prof = ModelProfile(**fields, source=source)
+    except Exception:
+        logger.warning("invalid stored profile for %s; using the guess", key)
+        return guess, {k: base for k in fields}
+    return prof, sources
 
 
-_ADVERTISABLE = ("tools", "vision", "embedding", "image_gen", "context_window")
+def all_profiles(keys: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[ModelProfile, dict[str, str]]]:
+    """Profiles (+ per-field sources) for many models with one vault read."""
+    stored, adv = _stored_profiles(), _advertised()
+    return {(ep, m): _layered_profile(ep, m, stored_all=stored, advertised_all=adv) for ep, m in keys}
+
+
+_ADVERTISABLE = ("tools", "vision", "embedding", "image_gen", "context_window",
+                 "reasoning", "cost_in", "cost_out", "params_b", "quantization")
 
 
 def _advertised() -> dict[str, dict]:
@@ -364,7 +542,9 @@ def set_profiles(profiles: dict[str, ModelProfile]) -> None:
     for key, prof in profiles.items():
         if "/" not in key:
             raise ValueError(f"profile key must be 'endpoint/model', got {key!r}")
-        stored[key] = prof.model_dump(exclude={"source"})
+        # None = "not set by me": that field falls back to what the endpoint
+        # advertises or the name guess (get_profile layers per field).
+        stored[key] = prof.model_dump(exclude={"source"}, exclude_none=True)
     get_vault().set_secret(PROFILES_KEY, json.dumps(stored))
 
 
@@ -376,19 +556,10 @@ def delete_profile(endpoint: str, model: str) -> None:
 
 
 async def refresh_advertised(endpoint_name: str | None = None) -> dict[str, int]:
-    """Probe saved endpoints and record the capabilities they publish.
-    Called by the Probe button and once at startup (best-effort)."""
-    from llm_config import probe as _probe
-    out: dict[str, int] = {}
-    for ep in list_endpoints():
-        if endpoint_name and ep.name != endpoint_name:
-            continue
-        try:
-            res = await _probe.probe_models(base_url=ep.base_url, api_type=ep.api_type,
-                                            api_key=get_endpoint_api_key(ep.name) or "")
-        except Exception as e:
-            logger.info("capability refresh for %s failed: %s", ep.name, e)
-            continue
-        if res.ok:
-            out[ep.name] = record_advertised(ep.name, res.capabilities)
-    return out
+    """Probe saved endpoints: record the capabilities they publish and
+    update the model registry. Called by the Probe button, on endpoint save,
+    on a schedule and once at startup (best-effort). Returns, per endpoint
+    that answered, how many models it published capabilities for."""
+    from llm_config import registry
+    res = await registry.refresh(endpoint_name)
+    return {name: r["advertised"] for name, r in res.items() if r.get("ok")}

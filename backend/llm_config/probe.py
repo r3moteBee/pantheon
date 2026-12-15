@@ -27,8 +27,11 @@ class ProbeResult:
     base_url: str = ""
     api_type: str = ""
     # model id -> advertised capabilities (only fields the server stated):
-    # tools, vision, embedding, image_gen (bool), context_window (int)
+    # tools, vision, embedding, image_gen, reasoning (bool), context_window
+    # (int), cost_in / cost_out (USD per 1M tokens), params_b, quantization
     capabilities: dict[str, dict] = field(default_factory=dict)
+    # Ollama /api/ps: models loaded in memory now (None = not reported)
+    loaded: list[str] | None = None
 
 
 # ── Advertised capabilities ─────────────────────────────────────────────
@@ -47,6 +50,7 @@ _TOOL_WORDS = {"tools", "tool_use", "tool_calling", "function_calling", "functio
 _VISION_WORDS = {"vision", "image", "image_input", "multimodal"}
 _EMBED_WORDS = {"embedding", "embeddings", "embed"}
 _IMAGE_GEN_WORDS = {"image_generation", "image_gen", "image_output"}
+_REASONING_WORDS = {"reasoning", "thinking", "include_reasoning", "reasoning_effort"}
 _CTX_KEYS = ("context_length", "context_window", "max_context_length", "max_model_len",
              "max_input_tokens", "n_ctx")
 
@@ -72,6 +76,8 @@ def capabilities_from_entry(entry: dict) -> dict:
         caps["vision"] = bool(w & _VISION_WORDS)
         caps["embedding"] = bool(w & _EMBED_WORDS)
         caps["image_gen"] = bool(w & _IMAGE_GEN_WORDS)
+        if w & _REASONING_WORDS:
+            caps["reasoning"] = True
 
     c = entry.get("capabilities")
     if isinstance(c, (list, tuple)):
@@ -87,10 +93,15 @@ def capabilities_from_entry(entry: dict) -> dict:
                 caps["embedding"] = bool(v)
             elif k in _IMAGE_GEN_WORDS:
                 caps["image_gen"] = bool(v)
+            elif k in _REASONING_WORDS:
+                caps["reasoning"] = bool(v)
 
     sp = entry.get("supported_parameters")
     if isinstance(sp, (list, tuple)):
-        caps["tools"] = bool({str(x).lower() for x in sp} & _TOOL_WORDS)
+        spl = {str(x).lower() for x in sp}
+        caps["tools"] = bool(spl & _TOOL_WORDS)
+        if spl & _REASONING_WORDS:
+            caps["reasoning"] = True
 
     arch = entry.get("architecture")
     if isinstance(arch, dict):
@@ -127,7 +138,79 @@ def capabilities_from_entry(entry: dict) -> dict:
             if str(k).endswith(".context_length") and _as_int(v):
                 caps["context_window"] = _as_int(v)
                 break
+    caps.update(pricing_from_entry(entry))
+    caps.update(size_from_entry(entry))
     return caps
+
+
+def _as_float(v) -> float | None:
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n >= 0 else None
+
+
+def pricing_from_entry(entry: dict) -> dict:
+    """USD per 1M tokens, where the server publishes prices:
+    OpenRouter pricing.prompt / pricing.completion (USD per token, strings),
+    LiteLLM input_cost_per_token / output_cost_per_token (also inside
+    model_info). Negative or missing values are ignored."""
+    out: dict = {}
+    pr = entry.get("pricing")
+    if isinstance(pr, dict):
+        pin, pout = _as_float(pr.get("prompt")), _as_float(pr.get("completion"))
+        if pin is not None:
+            out["cost_in"] = round(pin * 1_000_000, 6)
+        if pout is not None:
+            out["cost_out"] = round(pout * 1_000_000, 6)
+    for src in (entry, entry.get("model_info") if isinstance(entry.get("model_info"), dict) else {}):
+        pin, pout = _as_float(src.get("input_cost_per_token")), _as_float(src.get("output_cost_per_token"))
+        if pin is not None and "cost_in" not in out:
+            out["cost_in"] = round(pin * 1_000_000, 6)
+        if pout is not None and "cost_out" not in out:
+            out["cost_out"] = round(pout * 1_000_000, 6)
+    return out
+
+
+_PARAM_RE = None
+
+
+def _params_b(v) -> float | None:
+    """"32.8B" -> 32.8, "770M" -> 0.77, 8030261248 -> 8.03."""
+    global _PARAM_RE
+    import re
+    if isinstance(v, (int, float)) and v > 0:
+        return round(v / 1e9, 2) if v > 10_000 else float(v)
+    if not isinstance(v, str):
+        return None
+    _PARAM_RE = _PARAM_RE or re.compile(r"^\s*([\d.]+)\s*([bmk])?\s*$", re.I)
+    m = _PARAM_RE.match(v)
+    if not m:
+        return None
+    n = float(m.group(1))
+    unit = (m.group(2) or "b").lower()
+    return round(n if unit == "b" else n / 1000 if unit == "m" else n / 1e6, 3)
+
+
+def size_from_entry(entry: dict) -> dict:
+    """Model size where the server reports it: Ollama /api/show and /api/tags
+    details.parameter_size / quantization_level, or general.parameter_count."""
+    out: dict = {}
+    det = entry.get("details")
+    if isinstance(det, dict):
+        p = _params_b(det.get("parameter_size"))
+        if p:
+            out["params_b"] = p
+        q = det.get("quantization_level")
+        if isinstance(q, str) and q.strip():
+            out["quantization"] = q.strip()[:20]
+    mi = entry.get("model_info")
+    if isinstance(mi, dict) and "params_b" not in out:
+        p = _params_b(mi.get("general.parameter_count"))
+        if p:
+            out["params_b"] = p
+    return out
 
 
 # Curated default for Anthropic; users can type any model id manually.
@@ -180,10 +263,18 @@ async def _probe_ollama(base_url: str) -> ProbeResult:
         r = await _async_get(url, headers={}, timeout=15)
         r.raise_for_status()
         data = r.json() or {}
-        models = sorted({(m or {}).get("name", "") for m in data.get("models", []) if (m or {}).get("name")})
+        entries = [m for m in data.get("models", []) if isinstance(m, dict) and m.get("name")]
+        models = sorted({m["name"] for m in entries})
         caps = await _ollama_capabilities(root, models)
+        # /api/tags carries details (size, quantization) for every model,
+        # also the ones past the /api/show limit.
+        for m in entries:
+            size = size_from_entry(m)
+            if size:
+                caps[m["name"]] = {**size, **caps.get(m["name"], {})}
+        loaded = await _ollama_loaded(root)
         return ProbeResult(ok=True, models=list(models), base_url=base_url, api_type="ollama",
-                           capabilities=caps)
+                           capabilities=caps, loaded=loaded)
     except Exception as e:
         return ProbeResult(ok=False, error=str(e), base_url=base_url, api_type="ollama")
 
@@ -209,6 +300,18 @@ async def _ollama_capabilities(root: str, models: list[str]) -> dict[str, dict]:
 
     results = await asyncio.gather(*(one(m) for m in models[:_OLLAMA_SHOW_LIMIT]))
     return {n: c for n, c in results if c}
+
+
+async def _ollama_loaded(root: str) -> list[str] | None:
+    """Models Ollama has in memory now (/api/ps); None when not reported."""
+    try:
+        r = await _async_get(root + "/api/ps", headers={}, timeout=5)
+        r.raise_for_status()
+        return sorted({(m or {}).get("name") or (m or {}).get("model") or ""
+                       for m in (r.json() or {}).get("models", []) if isinstance(m, dict)} - {""})
+    except Exception as e:
+        logger.debug("ollama /api/ps failed: %s", e)
+        return None
 
 
 async def probe_models(*, base_url: str, api_type: str, api_key: str) -> ProbeResult:

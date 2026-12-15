@@ -14,7 +14,19 @@ Routes (mounted under /api/llm by main.py):
   GET    /profile                capability profile for one endpoint/model
   PUT    /profiles               save user-edited capability profiles
   DELETE /profiles               revert one profile to the built-in guess
-  GET    /usage?hours=24         per-class/model call stats
+  GET    /usage?hours=24         per-class/model call stats (+ estimated spend)
+
+Auto routing (llm_config/registry.py, auto.py, policy.py):
+  PATCH  /endpoints/{name}/routing  locality, data zone, jurisdiction, opt-in, admit_new
+  GET    /registry               every model on every endpoint, opt-in, health
+  POST   /registry/refresh       probe endpoints now
+  PUT    /registry/model         one model's opt-in switch (true/false/null)
+  POST   /registry/bulk          opt in/out/reset many models
+  GET    /auto-policy            the auto-routing policy (with defaults)
+  PUT    /auto-policy            merge (or replace) policy settings
+  POST   /auto-policy/seed-pins  copy the manual routes into pins again
+  GET    /auto/preview           the route auto mode would build now
+  GET    /auto/resolutions       the route-resolution log
 """
 from __future__ import annotations
 import logging
@@ -52,6 +64,10 @@ async def create_or_update_endpoint(payload: EndpointWithKey) -> dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     reset_provider()
+    # List its models in the registry (best-effort, in the background).
+    from llm_config import registry
+    from utils.background import spawn
+    spawn(registry.refresh(ep.name), name=f"llm-registry-refresh-{ep.name}")
     return ep.model_dump()
 
 
@@ -104,11 +120,10 @@ async def probe_endpoint(req: ProbeRequest) -> dict[str, Any]:
         result = await _probe.probe_models(
             base_url=ep.base_url, api_type=ep.api_type, api_key=api_key,
         )
-        if result.ok:
-            # What the server says about each model now feeds its profile.
-            from llm_config.store import record_advertised
-            record_advertised(ep.name, result.capabilities)
-            reset_provider()
+        # What the server says about each model feeds its profile and the
+        # model registry (a failed probe also marks the endpoint down).
+        from llm_config import registry
+        registry.apply_probe(ep, result)
     else:
         if not (req.base_url and req.api_type):
             raise HTTPException(status_code=400, detail="base_url and api_type required for ad-hoc probe")
@@ -118,7 +133,7 @@ async def probe_endpoint(req: ProbeRequest) -> dict[str, Any]:
     return {
         "ok": result.ok, "models": result.models, "error": result.error,
         "base_url": result.base_url, "api_type": result.api_type,
-        "capabilities": result.capabilities,
+        "capabilities": result.capabilities, "loaded": result.loaded,
     }
 
 
@@ -178,8 +193,14 @@ async def revert_profile(endpoint: str, model: str) -> dict[str, Any]:
 
 @router.get("/llm/usage")
 async def read_usage(hours: float = 24.0) -> dict[str, Any]:
-    from llm_config.usage import summary
-    return summary(max(0.1, min(hours, 24 * 30)))
+    from llm_config.usage import spend, summary
+    hours = max(0.1, min(hours, 24 * 30))
+    out = summary(hours)
+    try:
+        out["spend"] = spend(hours)
+    except Exception as e:      # spend is an estimate; never break usage
+        logger.debug("spend estimate failed: %s", e)
+    return out
 
 
 # ── Chat router (per-turn model selection) ──────────────────────────
@@ -286,3 +307,189 @@ async def router_apply(payload: ApplyRecommendationPayload) -> dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"applied": rec, "router": _router_view()}
+
+
+# ── Auto routing ──────────────────────────────────────────────────
+
+class EndpointRoutingPayload(BaseModel):
+    """Only the fields sent change; null clears one back to its default."""
+    locality: str | None = None
+    data_zone: str | None = None
+    jurisdiction: str | None = None
+    opted_in: bool | None = None
+    admit_new: bool | None = None
+
+
+def _endpoint_view(ep) -> dict[str, Any]:
+    from llm_config import registry, store
+    return {
+        "name": ep.name, "base_url": ep.base_url, "api_type": ep.api_type,
+        "locality": ep.locality, "data_zone": ep.data_zone, "jurisdiction": ep.jurisdiction,
+        "opted_in": ep.opted_in, "admit_new": ep.admit_new,
+        "effective": {"locality": store.effective_locality(ep),
+                      "data_zone": store.effective_data_zone(ep),
+                      "admit_new": store.effective_admit_new(ep)},
+        "health": registry.health(ep.name),
+    }
+
+
+@router.patch("/llm/endpoints/{name}/routing")
+async def update_endpoint_routing(name: str, payload: EndpointRoutingPayload) -> dict[str, Any]:
+    from llm_config import registry, store
+    fields = {k: getattr(payload, k) for k in payload.model_fields_set}
+    opted = fields.pop("opted_in", None) if "opted_in" in fields else None
+    try:
+        if fields:
+            store.update_endpoint_routing(name, fields)
+        if "opted_in" in payload.model_fields_set:
+            registry.opt_in_endpoint(name, bool(opted))
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown endpoint {name!r}")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    reset_provider()
+    ep = next(e for e in list_endpoints() if e.name == name)
+    return _endpoint_view(ep)
+
+
+@router.get("/llm/registry")
+async def read_registry() -> dict[str, Any]:
+    from llm_config import registry, store, usage
+    rows = registry.list_models()
+    profs = store.all_profiles([(r.endpoint, r.model) for r in rows])
+    try:
+        stats = usage.model_stats(24.0)
+    except Exception:
+        stats = {}
+    probes = registry.probe_status()
+    models = []
+    for r in rows:
+        prof, sources = profs[(r.endpoint, r.model)]
+        st = stats.get((r.endpoint, r.model)) or {}
+        h = registry.health(r.endpoint)
+        models.append({
+            **r.public(), "profile": prof.model_dump(), "sources": sources,
+            "rate_limited": r.model in h["rate_limited"], "limits": h["limits"].get(r.model),
+            "stats_24h": {k: st.get(k) for k in ("calls", "error_rate", "p50_ms", "tokens_per_s")},
+        })
+    endpoints = []
+    for ep in list_endpoints():
+        v = _endpoint_view(ep)
+        v["probe"] = probes.get(ep.name)
+        endpoints.append(v)
+    return {"models": models, "endpoints": endpoints,
+            "registry_version": registry.registry_version()}
+
+
+class RegistryRefreshPayload(BaseModel):
+    endpoint: str | None = None
+
+
+@router.post("/llm/registry/refresh")
+async def refresh_registry(payload: RegistryRefreshPayload | None = None) -> dict[str, Any]:
+    from llm_config import registry
+    name = payload.endpoint if payload else None
+    if name and name not in {e.name for e in list_endpoints()}:
+        raise HTTPException(status_code=404, detail=f"unknown endpoint {name!r}")
+    return {"results": await registry.refresh(name)}
+
+
+class ModelOptInPayload(BaseModel):
+    endpoint: str
+    model: str
+    opted_in: bool | None   # null = follow the endpoint
+
+
+@router.put("/llm/registry/model")
+async def set_model_opt_in(payload: ModelOptInPayload) -> dict[str, Any]:
+    from llm_config import registry
+    try:
+        row = registry.set_opt_in(payload.endpoint, payload.model, payload.opted_in)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown endpoint {payload.endpoint!r}")
+    return row.public()
+
+
+class RegistryBulkPayload(BaseModel):
+    action: str                       # opt_in | opt_out | reset
+    endpoint: str | None = None
+    max_cost_out_per_mtok: float | None = None   # only models priced above this
+
+
+@router.post("/llm/registry/bulk")
+async def registry_bulk(payload: RegistryBulkPayload) -> dict[str, Any]:
+    from llm_config import registry
+    try:
+        n = registry.bulk(payload.action, endpoint=payload.endpoint,
+                          max_cost_out_per_mtok=payload.max_cost_out_per_mtok)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"changed": n}
+
+
+def _policy_view() -> dict[str, Any]:
+    from llm_config import auto
+    from llm_config.models import NEVER_AUTO
+    from llm_config.policy import get_policy
+    return {"policy": get_policy().dump(), "class_defaults": auto.CLASS_DEFAULTS,
+            "never_auto": list(NEVER_AUTO)}
+
+
+@router.get("/llm/auto-policy")
+async def read_auto_policy() -> dict[str, Any]:
+    return _policy_view()
+
+
+class AutoPolicyPayload(BaseModel):
+    update: dict[str, Any]
+    replace: bool = False
+
+
+@router.put("/llm/auto-policy")
+async def update_auto_policy(payload: AutoPolicyPayload) -> dict[str, Any]:
+    from llm_config.policy import set_policy
+    try:
+        set_policy(payload.update, replace=payload.replace)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:      # pydantic validation
+        raise HTTPException(status_code=400, detail=str(e))
+    return _policy_view()
+
+
+@router.post("/llm/auto-policy/seed-pins")
+async def reseed_pins() -> dict[str, Any]:
+    from llm_config.policy import seed_pins
+    seed_pins(force=True)
+    return _policy_view()
+
+
+@router.get("/llm/auto/preview")
+async def auto_preview(task_class: str = "agent", sensitivity: str | None = None,
+                       urgency: str | None = None, profile: str | None = None,
+                       est_tokens: int | None = None, need_vision: bool = False) -> dict[str, Any]:
+    from dataclasses import replace
+    from llm_config import auto, context
+    from llm_config.models import NEVER_AUTO, SENSITIVITIES, URGENCIES
+    if task_class not in TASK_CLASSES:
+        raise HTTPException(status_code=400, detail=f"unknown task class {task_class!r}")
+    if task_class in NEVER_AUTO:
+        raise HTTPException(status_code=400, detail=f"{task_class} is never auto-routed")
+    if sensitivity and sensitivity not in SENSITIVITIES:
+        raise HTTPException(status_code=400, detail="unknown sensitivity")
+    if urgency and urgency not in URGENCIES:
+        raise HTTPException(status_code=400, detail="unknown urgency")
+    hints = context.hints_for(task_class, est_tokens=est_tokens, need_vision=need_vision)
+    if sensitivity:
+        hints = replace(hints, sensitivity=sensitivity)
+    if urgency:
+        hints = replace(hints, urgency=urgency)
+    return auto.preview(task_class, hints, profile=profile)
+
+
+@router.get("/llm/auto/resolutions")
+async def auto_resolutions(hours: float = 24.0, task_class: str | None = None,
+                           shadow: bool | None = None, limit: int = 100) -> dict[str, Any]:
+    from llm_config.usage import resolutions
+    return {"resolutions": resolutions(max(0.1, min(hours, 24 * 30)), task_class=task_class,
+                                       shadow=shadow, limit=limit)}
