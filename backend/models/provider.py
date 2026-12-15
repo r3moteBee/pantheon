@@ -7,6 +7,7 @@ import re
 import time as _time
 import uuid
 from typing import Any, AsyncGenerator
+from urllib.parse import urlsplit
 
 from collections import OrderedDict
 
@@ -316,6 +317,8 @@ class ModelProvider:
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Stream via SSE."""
         url = f"{self.base_url}/chat/completions"
+        if is_gemini_endpoint(self.base_url):
+            messages = with_gemini_thought_signatures(messages)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -403,11 +406,20 @@ class ModelProvider:
                                     "name": "",
                                     "args_str": "",
                                 }
-                            fn_delta = tc_delta.get("function", {})
+                            # Keep provider extras (Gemini's thought signature rides in
+                            # extra_content) so the call can be echoed back whole.
+                            if isinstance(tc_delta.get("extra_content"), dict):
+                                tool_call_accum[idx]["extra_content"] = tc_delta["extra_content"]
+                            fn_delta = tc_delta.get("function") or {}
                             if fn_delta.get("name"):
                                 tool_call_accum[idx]["name"] += fn_delta["name"]
                             if fn_delta.get("arguments"):
-                                tool_call_accum[idx]["args_str"] += fn_delta["arguments"]
+                                # Some gateways (abacus.ai RouteLLM) send a call's whole
+                                # arguments as a decoded object, not JSON text.
+                                if isinstance(fn_delta["arguments"], str):
+                                    tool_call_accum[idx]["args_str"] += fn_delta["arguments"]
+                                else:
+                                    tool_call_accum[idx]["args_str"] = tool_arguments_text(fn_delta["arguments"])
 
             # Emit completed tool calls
             for idx in sorted(tool_call_accum.keys()):
@@ -421,6 +433,8 @@ class ModelProvider:
                 }
                 if args_error:
                     event["args_error"] = args_error
+                if "extra_content" in tc:
+                    event["extra_content"] = tc["extra_content"]
                 yield event
 
             finish_reason = _effective_finish(finish_reason, usage, max_tokens,
@@ -463,6 +477,8 @@ class ModelProvider:
     ) -> dict[str, Any]:
         """Non-streaming chat completion. Returns dict with content and tool_calls."""
         url = f"{self.base_url}/chat/completions"
+        if is_gemini_endpoint(self.base_url):
+            messages = with_gemini_thought_signatures(messages)
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -503,6 +519,8 @@ class ModelProvider:
                 }
                 if args_error:
                     call["args_error"] = args_error
+                if isinstance(tc.get("extra_content"), dict):
+                    call["extra_content"] = tc["extra_content"]
                 tool_calls.append(call)
 
             return {"content": content, "tool_calls": tool_calls, "usage": usage,
@@ -975,6 +993,66 @@ def _effective_finish(finish: str | None, usage: dict | None, max_tokens: Any,
     if finish is None and not text and not reasoning and not tool_calls:
         return "empty"
     return finish
+
+
+def tool_arguments_text(value: Any) -> str:
+    """A tool call's ``arguments`` as the JSON text the OpenAI shape promises.
+    Some gateways (abacus.ai RouteLLM) send an already-decoded object; it is
+    re-encoded. None is the empty object."""
+    if isinstance(value, str):
+        return value
+    if value is None:
+        return "{}"
+    try:
+        return json.dumps(value)
+    except (TypeError, ValueError):
+        return "{}"
+
+
+# Gemini's thinking models sign the first tool call of every step
+# (``extra_content.google.thought_signature`` on the OpenAI-compatible API) and
+# reject a request whose current turn holds a step without one (400 "Function
+# call is missing a thought_signature"). A history can hold unsigned steps that
+# Gemini never produced: the synthetic pre-fetch / self-doc calls AgentCore
+# injects, rounds another endpoint served after a failover, or a conversation
+# started on another model. Google documents this dummy value for exactly that
+# case (Gemini API docs, "Thought signatures", FAQ). Ported from Tuatha #421.
+GEMINI_DUMMY_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
+
+
+def is_gemini_endpoint(base_url: str | None) -> bool:
+    """True for Google's Gemini API hosts (AI Studio or Vertex)."""
+    host = (urlsplit(base_url or "").hostname or "").lower()
+    return host == "googleapis.com" or host.endswith(".googleapis.com")
+
+
+def _thought_signature(tc: Any) -> Any:
+    if not isinstance(tc, dict):
+        return None
+    extra = tc.get("extra_content")
+    google = extra.get("google") if isinstance(extra, dict) else None
+    return google.get("thought_signature") if isinstance(google, dict) else None
+
+
+def with_gemini_thought_signatures(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``messages`` with the dummy signature on the first tool call of every
+    assistant step that has none (only the first call of a step is
+    validated). Untouched messages are shared, changed ones copied: the
+    caller's history is never modified."""
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        calls = m.get("tool_calls") if isinstance(m, dict) else None
+        if (m.get("role") == "assistant" and isinstance(calls, list) and calls
+                and isinstance(calls[0], dict) and not _thought_signature(calls[0])):
+            first = dict(calls[0])
+            extra = dict(first.get("extra_content") or {})
+            google = dict(extra.get("google") or {})
+            google["thought_signature"] = GEMINI_DUMMY_THOUGHT_SIGNATURE
+            extra["google"] = google
+            first["extra_content"] = extra
+            m = {**m, "tool_calls": [first, *calls[1:]]}
+        out.append(m)
+    return out
 
 
 def parse_tool_args(raw: Any) -> tuple[dict, str | None]:
