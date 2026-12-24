@@ -19,7 +19,7 @@ PyMuPDF>=1.24.0
 pdf2image>=1.17.0
 trafilatura>=1.12.0
 markdownify>=0.13.0
-mammoth==1.7.1
+mammoth>=1.11.0  # older versions read external files (CVE-2025-11849)
 openpyxl>=3.1.2
 markdown>=3.6
 slack_sdk>=3.27.0

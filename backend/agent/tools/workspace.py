@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from pathlib import Path
-from utils.paths import check_project_id, is_within
+from utils.paths import check_not_vcs, check_project_id, is_within
+from utils import safe_git
 import logging
 from config import get_settings
 
@@ -27,6 +27,12 @@ def _safe_workspace_path(rel_path: str, project_id: str | None = None) -> Path:
     if not is_within(target, base):
         raise ValueError(f"Path traversal denied: {rel_path}")
     return target
+
+
+def _safe_write_path(rel_path: str, project_id: str | None = None) -> Path:
+    """_safe_workspace_path for a file or folder about to be written: also
+    refuses .git and other version-control metadata."""
+    return check_not_vcs(_safe_workspace_path(rel_path, project_id), _get_workspace_base(project_id))
 
 
 _PRECOMMIT_MARKER = "# pantheon-conflict-guard"
@@ -120,14 +126,11 @@ def _git_auth_env(token: str | None) -> dict[str, str] | None:
         return None
     import base64
     basic = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    env = dict(os.environ)
-    env.update({
+    return safe_git.git_env({
         "GIT_CONFIG_COUNT": "1",
         "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
         "GIT_CONFIG_VALUE_0": f"Authorization: Basic {basic}",
-        "GIT_TERMINAL_PROMPT": "0",
     })
-    return env
 
 
 _GIT_TIMEOUT_S = 600
@@ -156,11 +159,19 @@ async def _run_git_cmd(
     ``auto_init`` is accepted for old callers and ignored: git never
     initialises a repository on its own any more (it used to `git init` the
     workspace root, which git_commit / git_push_pr then pushed whole).
+
+    The repository is not trusted (utils/safe_git): its hooks don't run, a
+    config that could run commands is refused (exit code 128), and git gets a
+    minimal environment. ``env`` must come from ``_git_auth_env``.
     """
+    problem = await asyncio.to_thread(safe_git.problem_for, args, cwd)
+    if problem:
+        logger.warning("git %s in %s: %s", args[0], cwd, problem)
+        return 128, "", problem
     proc = await asyncio.create_subprocess_exec(
-        "git", *args,
+        *safe_git.git_argv(args),
         cwd=str(cwd),
-        env=env,
+        env=env if env is not None else safe_git.git_env(),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE
     )

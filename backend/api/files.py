@@ -14,7 +14,9 @@ import zipfile
 import aiofiles
 from fastapi import APIRouter, Body, HTTPException, UploadFile, File, Query
 
-from utils.paths import check_project_id as _check_project_id, is_within, iter_files_within
+from utils.paths import (
+    VcsPathError, check_not_vcs, check_project_id as _check_project_id, is_within, iter_files_within,
+)
 from typing import List as TList
 from fastapi.responses import FileResponse, StreamingResponse
 
@@ -46,6 +48,18 @@ def _safe_path(rel_path: str, project_id: str = "default") -> Path:
     if not is_within(target, base):
         raise HTTPException(status_code=400, detail="Path traversal denied")
     return target
+
+
+def _safe_write_path(rel_path: str, project_id: str = "default") -> Path:
+    """_safe_path for something about to be written; refuses .git & co."""
+    return _check_writable(_safe_path(rel_path, project_id), project_id)
+
+
+def _check_writable(target: Path, project_id: str) -> Path:
+    try:
+        return check_not_vcs(target, _get_workspace(project_id))
+    except VcsPathError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/files")
@@ -104,9 +118,9 @@ async def upload_file(
     filename = file.filename or "upload"
     # Sanitize filename
     filename = Path(filename).name  # Strip any path components
-    dest_dir = _safe_path(path, project_id) if path else _get_workspace(project_id)
+    dest_dir = _safe_write_path(path, project_id) if path else _get_workspace(project_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = dest_dir / filename
+    dest_path = _check_writable(dest_dir / filename, project_id)
 
     # Handle filename conflicts
     if dest_path.exists():
@@ -146,7 +160,7 @@ async def upload_multiple_files(
     path: str = Query(default=""),
 ) -> dict[str, Any]:
     """Upload multiple files to the workspace at once."""
-    dest_dir = _safe_path(path, project_id) if path else _get_workspace(project_id)
+    dest_dir = _safe_write_path(path, project_id) if path else _get_workspace(project_id)
     dest_dir.mkdir(parents=True, exist_ok=True)
     base = _get_workspace(project_id)
     results = []
@@ -154,7 +168,7 @@ async def upload_multiple_files(
     for file in files:
         filename = file.filename or "upload"
         filename = Path(filename).name
-        dest_path = dest_dir / filename
+        dest_path = _check_writable(dest_dir / filename, project_id)
 
         # Handle filename conflicts
         if dest_path.exists():
@@ -326,7 +340,7 @@ async def write_file_content(
     content = body.get("content")
     if content is None:
         raise HTTPException(status_code=400, detail="Missing 'content' field")
-    target = _safe_path(path, project_id)
+    target = _safe_write_path(path, project_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     async with aiofiles.open(target, "w", encoding="utf-8") as f:
         await f.write(content)
@@ -417,7 +431,7 @@ async def create_directory(
     project_id: str = Query(default="default"),
 ) -> dict[str, str]:
     """Create a directory in the workspace."""
-    target = _safe_path(path, project_id)
+    target = _safe_write_path(path, project_id)
     target.mkdir(parents=True, exist_ok=True)
     return {"status": "created", "path": path}
 
@@ -575,7 +589,7 @@ async def convert_files(
     # 2. Setup output directory
     out_dir_path: Path | None = None
     if req.out_dir:
-        out_dir_path = _safe_path(req.out_dir, project_id)
+        out_dir_path = _safe_write_path(req.out_dir, project_id)
         out_dir_path.mkdir(parents=True, exist_ok=True)
 
     from utils.document_converter import validate_format
@@ -597,6 +611,7 @@ async def convert_files(
                 target_path = out_dir_path / target_name
             else:
                 target_path = source_path.parent / target_name
+            _check_writable(target_path, project_id)
 
             # Run conversion in a thread pool to avoid blocking the async event loop
             await asyncio.to_thread(

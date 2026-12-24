@@ -11,7 +11,6 @@ import difflib
 import logging
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -305,13 +304,9 @@ class AutoresearchRunner:
         if not (self.workspace_dir / ".git").is_dir():
             return
         try:
-            subprocess.run(["git", "add", str(self.target_path)], cwd=str(self.workspace_dir), check=True)
-            subprocess.run(
-                ["git", "commit", "-m", f"Autoresearch iteration {iteration} - metric: {metric}"],
-                cwd=str(self.workspace_dir),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
+            from utils.safe_git import run_git
+            run_git(["add", str(self.target_path)], self.workspace_dir, check=True)
+            run_git(["commit", "-m", f"Autoresearch iteration {iteration} - metric: {metric}"], self.workspace_dir)
             logger.info("Changes committed to Git repository.")
         except Exception:
             pass

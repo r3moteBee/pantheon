@@ -290,12 +290,15 @@ async def auth_middleware(request: Request, call_next):
         return await call_next(request)
 
     # Always allow public paths
-    if request.url.path in _PUBLIC_PATHS:
+    # scope["path"], never request.url.path: Starlette rebuilds request.url
+    # from the Host header, so "Host: x/api/health?" made any request look
+    # public (CVE-2026-48710).
+    path = request.scope["path"]
+    if path in _PUBLIC_PATHS:
         return await call_next(request)
 
     # Allow frontend static assets and SPA routes through (auth is
     # enforced by the API endpoints themselves, not the static shell).
-    path = request.url.path
     if _FRONTEND_DIR.is_dir() and not path.startswith(("/api/", "/ws/")):
         return await call_next(request)
 

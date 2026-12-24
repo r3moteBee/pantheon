@@ -78,6 +78,19 @@ Limits:
 - **Legacy `uploads/…png` references** in chat messages are inlined only when they resolve inside the workspace's `uploads/`.
 - **Workspace HTML** renders in `SandboxedHtml`: `srcDoc` with `sandbox="allow-scripts"`, no same-origin. Any HTML set via `innerHTML` goes through DOMPurify; Mermaid SVG relies on mermaid's `securityLevel: 'strict'` instead.
 
+- **No writes into version-control metadata.** The file tools (`write_file`, `download_file`, document conversion, screenshots) and the files API refuse any path with a `.git`, `.hg`, `.svn`, `.bzr`, `_darcs` or `.jj` component, checked after symlinks are resolved (`utils.paths.check_not_vcs`).
+- **DOCX links are not followed.** `utils/docx.py` is the only caller of mammoth and passes `external_file_access=False`; `mammoth>=1.11` is required (CVE-2025-11849).
+
+## Git in the workspace
+
+A repository's own `.git/config` can name commands that git runs (`core.fsmonitor`, `filter.*.clean`, `core.sshCommand`, hooks). The workspace may be writable by other software, such as a file share, so Pantheon doesn't trust it. Every git call Pantheon makes there goes through `utils/safe_git.py`:
+
+- Git gets a minimal environment, without the vault key, API keys or other server settings.
+- Hooks, fsmonitor, implicit bare repositories and submodule recursion are switched off on the command line.
+- A repository whose config sets anything outside an allowlist (remotes, branches, user name and similar) is refused, with a message naming the setting.
+
+So a project's own git hooks don't run for `git_commit`; run them with `run_command`, which is gated by `AGENT_HOST_EXEC` and is not covered here. Someone who can write to `.git/config` can still change plain settings such as the linked GitHub repository, so give write access to the workspace only to people you trust.
+
 ## Project import / export
 
 - **No VCS control dirs.** Export skips `.git`, `.hg`, `.svn`, `.bzr`, `_darcs` and `.jj` directories and symlinks. Import never restores a path with such a component (a `.git/config` or hook would run on the next git command, e.g. `core.fsmonitor`), and never restores `workspace/repos/` (repo checkouts are re-cloned by `git_sync_repo`).

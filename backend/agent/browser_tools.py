@@ -228,11 +228,11 @@ async def browser_type(selector: str, text: str, project_id: str, submit: bool =
 
 
 async def browser_screenshot(project_id: str, rel_path: str = "screenshot.png") -> str:
-    from agent.tools.workspace import _safe_workspace_path  # avoid circular import at module load
+    from agent.tools.workspace import _safe_write_path  # avoid circular import at module load
     page = await _get_page(project_id)
     if not await _page_is_safe(page):
         return _UNSAFE_MSG
-    safe = _safe_workspace_path(rel_path, project_id)
+    safe = _safe_write_path(rel_path, project_id)
     safe.parent.mkdir(parents=True, exist_ok=True)
     await page.screenshot(path=str(safe), full_page=True)
     return f"Screenshot saved to workspace: {rel_path}"

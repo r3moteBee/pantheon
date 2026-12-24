@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from config import get_settings
+from utils.paths import VCS_DIRS
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -320,19 +321,6 @@ def workspace_dir(project_id: str) -> Path:
     if project_id == "default":
         return settings.workspace_dir
     return settings.projects_dir / project_id / "workspace"
-
-
-# Version-control metadata dirs. Never exported or imported: a .git/config
-# or hook from an archive would run on the next git command in that
-# checkout (core.fsmonitor, core.hooksPath, hooks/*).
-VCS_DIRS = frozenset({".git", ".hg", ".svn", ".bzr", "_darcs", ".jj"})
-
-
-def is_vcs_path(relative: str) -> bool:
-    """True when any component of ``relative`` is a VCS control dir/file
-    (case-insensitive, either slash)."""
-    parts = relative.replace("\\", "/").split("/")
-    return any(p.lower() in VCS_DIRS for p in parts)
 
 
 def _add_directory_to_zip(
