@@ -236,15 +236,13 @@ class DocumentConverter:
     def _docx_to_text(self, source_path: Path, target_path: Path, format_type: str) -> None:
         """Convert DOCX to HTML or Markdown using Mammoth (pure Python)."""
         try:
-            import mammoth
+            import mammoth  # noqa: F401
         except ImportError:
             raise RuntimeError("The 'mammoth' package is not installed. Please add it to requirements.")
 
+        from utils.docx import convert_docx
         with open(source_path, "rb") as docx_file:
-            if format_type == "html":
-                result = mammoth.convert_to_html(docx_file)
-            else:
-                result = mammoth.convert_to_markdown(docx_file)
+            result = convert_docx(docx_file, format_type)
             
             if result.messages:
                 logger.warning("Mammoth warnings during conversion: %s", result.messages)

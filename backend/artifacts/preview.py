@@ -89,13 +89,15 @@ async def render_preview(artifact: dict[str, Any], blob: bytes | None) -> dict[s
 
 async def _render_docx(artifact: dict[str, Any], blob: bytes) -> dict[str, Any]:
     try:
-        import mammoth  # type: ignore
+        import mammoth  # type: ignore  # noqa: F401
     except ImportError:
         return {"type": "unsupported", "reason": "mammoth not installed; pip install mammoth"}
     out = preview_dir(artifact["id"], artifact["current_version_id"]) / "doc.html"
     if not out.exists():
         import io
-        result = mammoth.convert_to_html(io.BytesIO(blob))
+
+        from utils.docx import convert_docx
+        result = convert_docx(io.BytesIO(blob), "html")
         out.write_text(result.value, encoding="utf-8")
     return {"type": "html", "content": out.read_text(encoding="utf-8")}
 

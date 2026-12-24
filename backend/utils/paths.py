@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -35,6 +36,39 @@ def iter_files_within(root: Path, base: Path | None = None) -> Iterator[Path]:
             if p.is_symlink() or not p.is_file() or not is_within(p, base):
                 continue
             yield p
+
+
+# Version-control metadata dirs. Never exported, imported or written through
+# the file tools and API: a .git/config or hook runs commands on the next git
+# call in that checkout (core.fsmonitor, core.hooksPath, hooks/*).
+VCS_DIRS = frozenset({".git", ".hg", ".svn", ".bzr", "_darcs", ".jj"})
+
+
+def is_vcs_path(relative: str) -> bool:
+    """True when any component of ``relative`` is a VCS control dir/file
+    (case-insensitive, either slash, and the spellings Windows and macOS
+    treat as the same name: trailing dots/spaces, ``git~1``, ``.git::$DATA``,
+    ignorable Unicode characters)."""
+    for part in relative.replace("\\", "/").split("/"):
+        name = "".join(c for c in part if unicodedata.category(c) != "Cf")
+        name = name.split(":", 1)[0].rstrip(". ").lower()
+        if name in VCS_DIRS or name == "git~1":
+            return True
+    return False
+
+
+class VcsPathError(ValueError):
+    """A write into version-control metadata."""
+
+
+def check_not_vcs(target: Path, base: Path) -> Path:
+    """Refuse to write ``target`` when it is VCS metadata under ``base``.
+    Checked after resolving, so a symlink to .git doesn't help."""
+    rel = target.resolve().relative_to(base.resolve())
+    if is_vcs_path(rel.as_posix()):
+        raise VcsPathError(f"Writing to version-control metadata is not allowed: {rel.as_posix()}. "
+                           "Use the git tools to change a repository.")
+    return target
 
 
 class InvalidProjectId(ValueError):

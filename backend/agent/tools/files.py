@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 import httpx
-from utils.paths import is_within, iter_files_within, safe_filename
+from utils.paths import check_not_vcs, is_within, iter_files_within, safe_filename
 from artifacts.conversions import save_converted_artifact
 from agent.tools.registry import ToolContext, tool
 from agent.tools import workspace as _ws
@@ -192,7 +192,7 @@ async def _tool_download_file(ctx: ToolContext, tool_name: str, tool_args: dict[
         return "Error: only http(s) URLs can be downloaded"
 
     base = _ws._get_workspace_base(project_id)
-    safe_path = _ws._safe_workspace_path(dest_path_str, project_id)
+    safe_path = _ws._safe_write_path(dest_path_str, project_id)
     # Directory-like destination: no extension, or an existing dir.
     dir_like = safe_path.is_dir() or not safe_path.suffix
 
@@ -228,6 +228,7 @@ async def _tool_download_file(ctx: ToolContext, tool_name: str, tool_args: dict[
 
         if not is_within(safe_path, base):
             return f"Error: download path escapes the workspace: {safe_path.name}"
+        check_not_vcs(safe_path, base)                 # the server may have named the file
         safe_path.parent.mkdir(parents=True, exist_ok=True)
         safe_path.write_bytes(resp.content)
         size_kb = len(resp.content) / 1024
@@ -258,6 +259,7 @@ async def _tool_convert_document(ctx: ToolContext, tool_name: str, tool_args: di
     target_format = tool_args["target_format"]
     out_dir = tool_args.get("out_dir")
     save_as_artifact = tool_args.get("save_as_artifact", False)
+    from utils.document_converter import BinaryMissingError, DocumentConverter
 
     try:
         source_path = _ws._safe_workspace_path(source_path_str, project_id)
@@ -266,13 +268,13 @@ async def _tool_convert_document(ctx: ToolContext, tool_name: str, tool_args: di
         # Setup output path
         target_name = f"{source_path.stem}.{target_format.lower()}"
         if out_dir:
-            out_dir_path = _ws._safe_workspace_path(out_dir, project_id)
+            out_dir_path = _ws._safe_write_path(out_dir, project_id)
             out_dir_path.mkdir(parents=True, exist_ok=True)
             target_path = out_dir_path / target_name
         else:
             target_path = source_path.parent / target_name
 
-        from utils.document_converter import DocumentConverter, BinaryMissingError
+        check_not_vcs(target_path, base)
         converter = DocumentConverter()
 
         # Run conversion (blocking call, so run in thread using to_thread)
@@ -350,7 +352,7 @@ async def _tool_batch_convert_documents(ctx: ToolContext, tool_name: str, tool_a
         # 2. Setup output directory
         out_dir_path: Path | None = None
         if out_dir:
-            out_dir_path = _ws._safe_workspace_path(out_dir, project_id)
+            out_dir_path = _ws._safe_write_path(out_dir, project_id)
             out_dir_path.mkdir(parents=True, exist_ok=True)
 
         from utils.document_converter import DocumentConverter
@@ -367,6 +369,7 @@ async def _tool_batch_convert_documents(ctx: ToolContext, tool_name: str, tool_a
                     target_path = out_dir_path / target_name
                 else:
                     target_path = source_path.parent / target_name
+                check_not_vcs(target_path, base)
 
                 await asyncio.to_thread(converter.convert_file, source_path, target_path, target_format)
 
@@ -497,7 +500,7 @@ def _mirror_to_artifact(ctx: ToolContext, safe_path: Path, content: str) -> str 
 @tool('write_file')
 async def _tool_write_file(ctx: ToolContext, tool_name: str, tool_args: dict[str, Any]) -> Any:
     project_id = ctx.project_id
-    safe_path = _ws._safe_workspace_path(tool_args["path"], project_id)
+    safe_path = _ws._safe_write_path(tool_args["path"], project_id)
     safe_path.parent.mkdir(parents=True, exist_ok=True)
     safe_path.write_text(tool_args["content"], encoding="utf-8")
     msg = f"File written: {tool_args['path']} ({len(tool_args['content'])} bytes)"

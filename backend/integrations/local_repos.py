@@ -16,6 +16,7 @@ The link is kept in the repo's own git config (``pantheon.remote``,
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import re
@@ -24,7 +25,8 @@ from pathlib import Path
 from typing import Any
 
 from agent.tools import workspace as _ws
-from utils.paths import is_within
+from utils import safe_git
+from utils.paths import is_vcs_path, is_within
 
 logger = logging.getLogger(__name__)
 
@@ -148,10 +150,8 @@ async def link(d: Path) -> dict[str, str] | None:
 
 def link_sync(d: Path) -> dict[str, str] | None:
     """link() for synchronous callers (api.connections.get_project_repo_for_tools)."""
-    import subprocess
     try:
-        out = subprocess.run(["git", "config", "--get-regexp", r"^pantheon\."], cwd=d, capture_output=True,
-                             text=True, timeout=10).stdout
+        out = safe_git.run_git(["config", "--get-regexp", r"^pantheon\."], d, text=True, timeout=10).stdout
     except Exception:
         return None
     cfg = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
@@ -189,6 +189,9 @@ async def info(project_id: str | None, name: str) -> dict[str, Any]:
     d = repo_dir(project_id, name)
     if not (d / ".git").is_dir():
         raise LocalRepoError(f"No local repo named {name!r} in this project.")
+    problem = await asyncio.to_thread(safe_git.repo_problem, d)
+    if problem:                                        # say so, don't show an empty repo
+        raise LocalRepoError(problem)
     _, branch, _ = await _git(["branch", "--show-current"], d)
     _, head, _ = await _git(["log", "-1", "--format=%h%x09%cI%x09%s"], d)
     sha, date, subject = (head.split("\t", 2) + ["", "", ""])[:3]
@@ -233,6 +236,11 @@ async def commit_all(d: Path, message: str) -> bool:
     if not dirty.strip():
         return False
     await _git_ok(["add", "-A"], d)
+    # Repo hooks don't run for Pantheon's own commits, so check here what the
+    # pre-commit guard checks for run_command and people.
+    code, hits, _ = await _git(["grep", "--cached", "-nE", "^(<{7}|>{7})( |$)"], d)
+    if code == 0 and hits.strip():
+        raise LocalRepoError("Refusing to commit unresolved merge-conflict markers:\n" + hits[:1500])
     await _git_ok([*_AUTHOR, "commit", "-q", "-m", message], d)
     return True
 
@@ -258,7 +266,6 @@ async def sync_to_artifacts(project_id: str | None, name: str, *, edited_by: str
     version, files gone from HEAD are removed if this mirror created them.
     Uncommitted edits are not mirrored: commit first."""
     from artifacts.store import get_store
-    import asyncio
     d = repo_dir(project_id, name)
     if not (d / ".git").is_dir():
         raise LocalRepoError(f"No local repo named {name!r} in this project.")
@@ -290,7 +297,7 @@ async def sync_to_artifacts(project_id: str | None, name: str, *, edited_by: str
             stats["skipped"].append(f"{path} ({size:,} bytes)")
             continue
         proc = await asyncio.create_subprocess_exec(
-            "git", "cat-file", "blob", blob_sha, cwd=str(d),
+            *safe_git.git_argv(["cat-file", "blob", blob_sha]), cwd=str(d), env=safe_git.git_env(),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         data, _ = await proc.communicate()
         if proc.returncode != 0:
@@ -350,8 +357,7 @@ def remote_url(owner: str, repo: str) -> str:
 
 def tree_files(d: Path) -> dict[str, bytes]:
     """Working-tree copies of the tracked files (for the credential check before a publish)."""
-    import subprocess
-    out = subprocess.run(["git", "ls-files", "-z"], cwd=d, capture_output=True, timeout=60).stdout
+    out = safe_git.run_git(["ls-files", "-z"], d).stdout
     files = {}
     for rel in out.decode(errors="replace").split("\0"):
         p = d / rel
@@ -538,7 +544,7 @@ async def from_folder(project_id: str | None, name: str) -> dict[str, Any]:
         full = store.get(a["id"])
         rel = full["path"][len(prefix):]
         target = (d / rel).resolve()
-        if not is_within(target, d) or "/.git/" in f"/{rel}/":
+        if not is_within(target, d) or is_vcs_path(target.relative_to(d.resolve()).as_posix()):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         if full.get("content") is not None:
@@ -557,7 +563,6 @@ _MIGRATE_LOCKS: dict[str, Any] = {}
 
 async def migrate_binding(project_id: str) -> str | None:
     """Locked per project: startup and the lazy calls in the tools can overlap."""
-    import asyncio
     lock = _MIGRATE_LOCKS.setdefault(project_id, asyncio.Lock())
     async with lock:
         return await _migrate_binding(project_id)

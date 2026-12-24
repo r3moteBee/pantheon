@@ -148,7 +148,7 @@ def _skipped_file_member(relative: str) -> str | None:
     - workspace/repos/: repo checkouts are re-cloned by git_sync_repo; a
       leftover working tree without .git would block that clone.
     """
-    from api.project_export import is_vcs_path
+    from utils.paths import is_vcs_path
     if is_vcs_path(relative):
         return "vcs"
     if relative.replace("\\", "/").startswith("workspace/repos/"):
