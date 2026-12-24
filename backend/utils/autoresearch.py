@@ -23,6 +23,7 @@ if str(backend_dir) not in sys.path:
 
 from config import get_settings
 from models.provider import get_provider_for
+from utils.child_env import code_env
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("autoresearch")
@@ -104,7 +105,10 @@ class AutoresearchRunner:
                 self.eval_cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=str(self.workspace_dir)
+                cwd=str(self.workspace_dir),
+                # The model wrote the code this runs: same environment as run_command,
+                # without the server's keys.
+                env=code_env({"WORKSPACE_DIR": str(self.workspace_dir)}),
             )
             stdout_bytes, stderr_bytes = await asyncio.wait_for(proc.communicate(), timeout=300.0)
             stdout = stdout_bytes.decode("utf-8", errors="replace")

@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { mermaidMarkdownComponents } from './markdownComponents'
+import { defaultMarkdownComponents } from './markdownComponents'
 import { splitFrontmatter } from './chat/frontmatter'
 import MetadataCard from './chat/MetadataCard'
 
@@ -22,10 +22,12 @@ const REMARK_PLUGINS = [remarkGfm]
 //
 // `components` extends/overrides the default element renderers for a call
 // site that needs different ones (e.g. chat resolves workspace:// links and
-// images); the mermaid `pre` handler stays unless the override replaces it.
+// images); the defaults stay unless the override replaces them. An `img`
+// override must hand anything it doesn't resolve itself to MarkdownImage, which
+// keeps remote images from loading.
 export default function Markdown({ children, className, components, streaming = false }) {
   const merged = useMemo(
-    () => (components ? { ...mermaidMarkdownComponents, ...components } : mermaidMarkdownComponents),
+    () => (components ? { ...defaultMarkdownComponents, ...components } : defaultMarkdownComponents),
     [components],
   )
   const text = typeof children === 'string' ? children : (children == null ? '' : String(children))

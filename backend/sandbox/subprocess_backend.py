@@ -21,6 +21,7 @@ from sandbox.backend import (
     safe_script_filename,
     language_to_interpreter,
 )
+from utils.child_env import code_env
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +50,7 @@ class SubprocessSandbox(SandboxBackend):
             cmd = interp + [str(script_path)]
 
             # Filtered env
-            allowed_keys = {"PATH", "HOME", "USER", "LANG", "LC_ALL",
-                            "PYTHONPATH", "NODE_PATH", "TERM"}
-            env: dict[str, str] = {k: v for k, v in os.environ.items()
-                                   if k in allowed_keys}
+            env = code_env()
             if cfg.workspace_dir:
                 env["WORKSPACE_DIR"] = str(cfg.workspace_dir)
             env.update(cfg.extra_env or {})

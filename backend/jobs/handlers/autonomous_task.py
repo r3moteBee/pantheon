@@ -258,6 +258,7 @@ async def handle_autonomous_task(ctx: JobContext) -> dict[str, Any]:
         project_name=project_name,
         skill_context=skill_context,
         active_skill_name=active_skill_name,
+        origin_channel=pl.get("origin_channel") or None,
     )
 
     episodic = EpisodicMemory()

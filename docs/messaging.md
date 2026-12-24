@@ -37,7 +37,7 @@ An empty allowlist means **nobody**. Messages from a chat, channel, guild or roo
 - **Matrix:** direct rooms, messages that mention the bot's user id, and `!`-prefixed commands (`!project`, `!task`, …).
 - **Mattermost:** messages starting with `!` or `/`, or containing the word "pantheon".
 
-`/project <name>` persists the channel→project mapping. `/task <description>` calls `tasks.scheduler.schedule_agent_task(schedule="now")`.
+`/project <name>` persists the channel→project mapping. `/task <description>` calls `tasks.scheduler.schedule_bot_task(platform, …)`: it runs right away, as a background job with the same tool limits as a chat turn in that app.
 
 ## How replies are generated
 

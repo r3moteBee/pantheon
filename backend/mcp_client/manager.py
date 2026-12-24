@@ -323,6 +323,13 @@ class MCPManager:
             name = cfg["name"]
             oauth_cfg = cfg.get("oauth") or {}
             token_getter = _make_oauth_token_getter(name, oauth_cfg)
+            from mcp_client.oauth import resource_covers
+            if oauth_cfg.get("resource") and not resource_covers(oauth_cfg["resource"], cfg["url"]):
+                # Authorized before the check in start_oauth. Kept working: most
+                # likely a server that misnames itself, and the user can judge.
+                logger.warning(
+                    "MCP '%s' at %s was authorized for %s. If you don't recognise that address, revoke the "
+                    "connection's authorization.", name, mask_url(cfg["url"]), mask_url(oauth_cfg["resource"]))
 
         client = MCPClient(
             name=cfg["name"],
@@ -537,6 +544,7 @@ class MCPManager:
         if not cfg:
             raise ValueError(f"Connection '{name}' not found")
 
+        old_url = cfg["url"]
         if url is not None:
             cfg["url"] = url
         if api_key is not None:
@@ -551,6 +559,15 @@ class MCPManager:
         self._set_confirm_policy(cfg, confirm_writes)
 
         self._save_configs()
+
+        # A token belongs to the server it was issued for: pointing the
+        # connection somewhere else must not send it there.
+        if cfg.get("auth_type") == "oauth2" and cfg["url"] != old_url:
+            from mcp_client import oauth as oauth_mod
+            issued_for = (cfg.get("oauth") or {}).get("resource") or oauth_mod._resource_id_for(old_url)
+            if not oauth_mod.resource_covers(issued_for, cfg["url"]):
+                logger.info("MCP '%s' moved to another server: dropping its OAuth tokens", name)
+                oauth_mod.delete_tokens(name)
 
         # An OAuth connection with no token yet cannot connect: say so instead
         # of reporting the inevitable 401 as a failure.
@@ -670,6 +687,12 @@ class MCPManager:
             raise RuntimeError(f"No Protected Resource Metadata at {candidates}: {last}")
         if not prm.authorization_servers:
             raise RuntimeError(f"PRM at {prm_url} listed no authorization_servers")
+        if prm.resource and not oauth_mod.resource_covers(prm.resource, cfg["url"]):
+            raise RuntimeError(
+                f"The server at {mask_url(cfg['url'])} says its protected resource is {mask_url(str(prm.resource))}, "
+                "which is a different address. Authorizing it could hand this server a token meant for that one, so "
+                "Pantheon stopped. If you run the server, make its resource metadata name the URL you connect to; "
+                "if the connection's URL is wrong, correct it.")
 
         # Use first AS; ASes are listed in server-preference order per RFC 9728.
         issuer = prm.authorization_servers[0]

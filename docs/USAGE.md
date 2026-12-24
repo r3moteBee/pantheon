@@ -250,7 +250,7 @@ Kinds of task:
 - **Coding task:** a coding agent writes code in a **repo folder** (see Repo folders) and, when it is linked to GitHub, works on a new branch and opens a pull request. It runs commands on the host, so it starts immediately, without a proposal, and only from the web chat.
 - **Autoresearch:** `/autoresearch` mutates one workspace file against a benchmark command and keeps only improvements (web chat only).
 
-A finished task posts its result into the conversation it came from. Background tasks can't run host commands (`run_command`, `code_execute`, `git_*`) unless `AGENT_HOST_EXEC=always`. In a messaging bot, `/task <description>` is you giving the order directly: it runs right away, without a plan.
+A finished task posts its result into the conversation it came from. Background tasks can't run host commands (`run_command`, `code_execute`, `git_*`) unless `AGENT_HOST_EXEC=always`. In a messaging bot, `/task <description>` is you giving the order directly: it runs right away, without a plan, and with the same limits as the bot itself (no host commands, no deleting artifacts, no pushing to GitHub). Ask for those in the web chat.
 
 To hear from a long-running task on your phone, include it in the description (*"…and message me on Telegram when done"*): the `send_telegram` tool posts to every chat in `telegram_allowed_chat_ids`. It only works for Telegram, and only while the Telegram bot is running; otherwise nothing is sent.
 

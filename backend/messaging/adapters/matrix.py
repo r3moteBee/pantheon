@@ -251,8 +251,8 @@ class MatrixAdapter(BaseMessagingAdapter):
                             content={"msgtype": "m.text", "body": "Usage: !task <description>"}
                         )
                         return
-                    from tasks.scheduler import schedule_agent_task
-                    task_id = await schedule_agent_task(name=arg[:50], description=arg, schedule="now", project_id=project)
+                    from tasks.scheduler import schedule_bot_task
+                    task_id = await schedule_bot_task("matrix", arg, project)
                     await client.room_send(
                         room_id=room_id,
                         message_type="m.room.message",

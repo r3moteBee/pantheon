@@ -292,6 +292,7 @@ class AgentCore:
         only_tools: set[str] | None = None,
         web_budget: int | None = None,
         channel: str | None = None,
+        origin_channel: str | None = None,
         elicit: Any = None,
         tool_status: Any = None,
         cancel_events: dict[str, asyncio.Event] | None = None,
@@ -320,7 +321,12 @@ class AgentCore:
         # name; None for background jobs. Picks the user's reply style
         # (Settings → About you, utils/user_profile).
         self.channel = channel
-        # Restrict the tools this agent is offered (None = all it may use).
+        # Whose limits the tools run under. A background job a messaging-app
+        # user started (/task) is not shown in that app, so it has no `channel`,
+        # but it may do no more than a chat turn there could (BOT_BLOCKED_TOOLS).
+        self.tool_channel = channel or origin_channel
+        # The only tools this agent may use (None = all): the others are neither
+        # offered nor run.
         # research_batch gives each per-item turn only web_search/web_fetch.
         self.only_tools = only_tools
         # Web lookups per turn before it must answer (None = AGENT_WEB_BUDGET in chat, unlimited elsewhere).
@@ -330,7 +336,7 @@ class AgentCore:
         # Host-exec tools (shell/code/git) are opt-in per construction site.
         # Default False so any new caller is safe by default. Messaging-app
         # turns never get them, even with AGENT_HOST_EXEC=always.
-        self.host_exec = host_exec and not is_bot_channel(channel)
+        self.host_exec = host_exec and not is_bot_channel(self.tool_channel)
         self.project_id = project_id
         self.project_name = project_name
         self.session_id = session_id or str(uuid.uuid4())
@@ -582,7 +588,7 @@ class AgentCore:
                                "2. Write the summary from the notes."},
             memory_manager=self.memory_manager, project_id=self.project_id, session_id=self.session_id,
             last_assistant_text="", interactive=self.interactive, host_exec=self.host_exec,
-            channel=self.channel)
+            channel=self.tool_channel)
         if not str(result).startswith("Task PROPOSED"):
             logger.info("research_batch proposal not filed: %s", str(result)[:200])
             return ""
@@ -829,7 +835,7 @@ class AgentCore:
                     t for t in all_tools
                     if t.get("function", {}).get("name") not in HOST_EXEC_TOOLS
                 ]
-            if is_bot_channel(self.channel):
+            if is_bot_channel(self.tool_channel):
                 all_tools = [t for t in all_tools
                              if t.get("function", {}).get("name") not in BOT_BLOCKED_TOOLS]
             if not repo_bound(self.project_id):
@@ -892,7 +898,7 @@ class AgentCore:
                 result = await execute_tool(
                     tool_name="get_self_documentation", tool_args={}, memory_manager=self.memory_manager,
                     project_id=self.project_id, session_id=self.session_id, last_assistant_text="",
-                    interactive=self.interactive, host_exec=self.host_exec, channel=self.channel,
+                    interactive=self.interactive, host_exec=self.host_exec, channel=self.tool_channel,
                 )
                 yield {"type": "tool_result", "name": "get_self_documentation", "result": result,
                        "tool_id": sd["id"], "is_error": tool_results.is_error(result)}
@@ -917,7 +923,7 @@ class AgentCore:
                 result = await execute_tool(
                     tool_name="writing_voice", tool_args=voice_args, memory_manager=self.memory_manager,
                     project_id=self.project_id, session_id=self.session_id, last_assistant_text="",
-                    interactive=self.interactive, host_exec=self.host_exec, channel=self.channel,
+                    interactive=self.interactive, host_exec=self.host_exec, channel=self.tool_channel,
                 )
                 yield {"type": "tool_result", "name": "writing_voice", "result": result,
                        "tool_id": wv["id"], "is_error": tool_results.is_error(result)}
@@ -938,7 +944,7 @@ class AgentCore:
                 result = await execute_tool(
                     tool_name="web_fetch", tool_args=pf["args"], memory_manager=self.memory_manager,
                     project_id=self.project_id, session_id=self.session_id, last_assistant_text="",
-                    interactive=self.interactive, host_exec=self.host_exec, channel=self.channel,
+                    interactive=self.interactive, host_exec=self.host_exec, channel=self.tool_channel,
                 )
                 web_evidence.update(evidence_from("web_fetch", pf["args"], result))
                 yield {"type": "tool_result", "name": "web_fetch", "result": result, "tool_id": pf["id"],
@@ -976,7 +982,7 @@ class AgentCore:
                 result = await execute_tool(
                     tool_name="web_search", tool_args=pre["args"], memory_manager=self.memory_manager,
                     project_id=self.project_id, session_id=self.session_id, last_assistant_text="",
-                    interactive=self.interactive, host_exec=self.host_exec, channel=self.channel,
+                    interactive=self.interactive, host_exec=self.host_exec, channel=self.tool_channel,
                 )
                 web_evidence.update(evidence_from("web_search", pre["args"], result))
                 yield {"type": "tool_result", "name": "web_search", "result": result, "tool_id": pre["id"],
@@ -1246,7 +1252,12 @@ class AgentCore:
                     tool_name = tc["name"]
                     tool_args = tc.get("args", {})
                     tool_id = tc.get("id", str(uuid.uuid4()))
-                    called_tools.add(tool_name)
+                    # Hiding a tool from the model doesn't stop it naming one it knows
+                    # (or was told to use by a page it read), so a restricted turn
+                    # refuses here too.
+                    not_offered = self.only_tools is not None and tool_name not in self.only_tools
+                    if not not_offered:
+                        called_tools.add(tool_name)
 
                     logger.info(f"Executing tool: {tool_name} with args: {tool_args}")
                     # Find the most recent assistant text for save_last_response
@@ -1255,7 +1266,14 @@ class AgentCore:
                         if _m.get("role") == "assistant" and _m.get("content"):
                             last_assistant_text = _m["content"]
                             break
-                    if tc.get("args_error") and round_finish == "length":
+                    if not_offered:
+                        logger.warning("Refused %s: this turn may only use %s", tool_name, sorted(self.only_tools))
+                        result = (
+                            f"Error: {tool_name} was not run - it is not available in this turn. "
+                            + (f"Available: {', '.join(sorted(self.only_tools))}." if self.only_tools
+                               else "Answer in text, without tools.")
+                        )
+                    elif tc.get("args_error") and round_finish == "length":
                         # The cap cut the arguments mid-JSON. "Not valid JSON" made models
                         # resend the same oversized call (iOS bake-off, 2026-10-18).
                         result = CUT_OFF_ARGS_ERROR.format(
@@ -1280,7 +1298,7 @@ class AgentCore:
                                 last_assistant_text=last_assistant_text,
                                 interactive=self.interactive,
                                 host_exec=self.host_exec,
-                                channel=self.channel,
+                                channel=self.tool_channel,
                                 user_message=recent_user_text,
                                 elicit=self.elicit,
                                 notify=notify,

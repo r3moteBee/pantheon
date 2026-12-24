@@ -255,8 +255,8 @@ class SlackAdapter(BaseMessagingAdapter):
                     if not arg:
                         await client.web_client.chat_postMessage(channel=channel_id, text="Usage: `/task <description>`")
                         return
-                    from tasks.scheduler import schedule_agent_task
-                    task_id = await schedule_agent_task(name=arg[:50], description=arg, schedule="now", project_id=project)
+                    from tasks.scheduler import schedule_bot_task
+                    task_id = await schedule_bot_task("slack", arg, project)
                     await client.web_client.chat_postMessage(
                         channel=channel_id,
                         text=f"Task scheduled!\nID: `{task_id}`\nDescription: {arg}"

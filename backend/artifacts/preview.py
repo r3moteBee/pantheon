@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from config import get_settings
+from utils.child_env import converter_env
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ async def _render_pptx(artifact: dict[str, Any], blob: bytes) -> dict[str, Any]:
             soffice, "--headless", "--convert-to", "pdf",
             "--outdir", str(out_dir), str(tmp_in),
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+            env=converter_env(),
         )
         _, err = await proc.communicate()
         # libreoffice writes <stem>.pdf; rename to deck.pdf
