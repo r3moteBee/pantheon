@@ -223,7 +223,7 @@ def test_agentcore_passes_channel_to_every_tool_call():
     from agent import core
     src = inspect.getsource(core)
     calls = src.count("await execute_tool(")
-    assert calls and src.count("channel=self.channel") >= calls
+    assert calls and src.count("channel=self.tool_channel") >= calls
 
 
 # ── 3. sandbox script names ──────────────────────────────────────────────────

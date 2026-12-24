@@ -78,12 +78,12 @@ src/
 
 ## Lazy loading
 
-Route pages (except LoginPage) are `React.lazy` imports, and heavy libraries load on demand: `mermaid` (`components/Mermaid.jsx`), `jspdf` + `svg2pdf.js` (`utils/svgExport.js`). Keep new heavy dependencies behind a dynamic `import()`.
+Route pages (except LoginPage) are `React.lazy` imports, and heavy libraries load on demand: `mermaid` (in its own frame, `mermaid-frame.html` + `src/mermaidFrame.js`, used through `utils/renderMermaid.js`), `jspdf` + `svg2pdf.js` (`utils/svgExport.js`). Keep new heavy dependencies behind a dynamic `import()`.
 
 ## Conventions
 
 - All HTTP goes through `src/api/client.js`; surface errors with the store's `addNotification`.
-- Anything rendered via `innerHTML` / `dangerouslySetInnerHTML` goes through DOMPurify first; workspace HTML uses `SandboxedHtml`.
+- Anything rendered via `innerHTML` / `dangerouslySetInnerHTML` goes through DOMPurify first, then `utils/remoteContent.js` so it loads nothing from other hosts; workspace HTML uses `SandboxedHtml`.
 - Styling is Tailwind v3 with `@tailwindcss/typography` for `prose` in chat and artifact previews; the UI is dark-themed.
 - New page: add `src/pages/MyPage.jsx`, a lazy route in `src/App.jsx`, and a nav entry in `src/components/Layout.jsx`.
 

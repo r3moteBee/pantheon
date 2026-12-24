@@ -41,7 +41,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode, urlparse, urlsplit
 
 import httpx
 
@@ -213,6 +213,31 @@ def _resource_id_for(url: str) -> str:
     if path.endswith("/"):
         path = path[:-1]
     return f"{p.scheme}://{netloc}{path}" if path else f"{p.scheme}://{netloc}"
+
+
+def resource_covers(resource: str, mcp_url: str) -> bool:
+    """Is ``resource`` (from the server's metadata) the server at ``mcp_url``?
+
+    RFC 9728 §3.3 makes a client drop metadata whose ``resource`` isn't the one
+    it asked about. Without that, a server can name another service there: the
+    user approves on that service's genuine page and its token then goes to the
+    server that named it. Like the MCP SDKs this accepts a parent path on the
+    same origin (``https://host`` for ``https://host/mcp``), and nothing else.
+    """
+    default = {"http": 80, "https": 443}
+    try:
+        r, u = urlsplit(str(resource)), urlsplit(mcp_url)
+        r_port, u_port = r.port, u.port
+    except ValueError:
+        return False
+    if r.scheme not in default or not r.hostname or r.username is not None or r.password is not None or r.fragment:
+        return False
+    if (r.scheme, r.hostname, r_port or default[r.scheme]) != \
+            (u.scheme, u.hostname, u_port or default.get(u.scheme)):
+        return False
+    if r.query and r.query != u.query:
+        return False
+    return ((u.path or "").rstrip("/") + "/").startswith((r.path or "").rstrip("/") + "/")
 
 
 @dataclass

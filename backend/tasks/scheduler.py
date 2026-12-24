@@ -144,7 +144,7 @@ def schedule_agent_task_sync(
     schedule: str,
     project_id: str = "default",
     plan: str | None = None,
-    plan_status: str = "approved",
+    plan_status: str = "proposed",
     parent_session_id: str | None = None,
     skill_name: str | None = None,
     timeout_seconds: int | None = None,
@@ -152,6 +152,10 @@ def schedule_agent_task_sync(
     extras: dict | None = None,
 ) -> str:
     """Schedule an autonomous agent task.
+
+    ``plan_status`` defaults to "proposed": the schedule is created paused and
+    waits for approval in the web UI. Only a caller acting on the user's direct
+    order passes "approved".
 
     schedule can be:
       - "now" — run immediately once
@@ -301,6 +305,18 @@ def schedule_agent_task_sync(
 async def schedule_agent_task(*args: Any, **kwargs: Any) -> str:
     """Async wrapper kept for existing callers (the work is synchronous)."""
     return schedule_agent_task_sync(*args, **kwargs)
+
+
+async def schedule_bot_task(platform: str, description: str, project_id: str) -> str:
+    """A messaging bot's ``/task <description>``: a person's direct order, so it
+    runs right away without a plan. The job records the platform it came from
+    and runs under that bot's tool limits (``origin_channel``), not those of a
+    task the web UI's signed-in user started."""
+    return await schedule_agent_task(
+        name=description[:50], description=description, schedule="now",
+        project_id=project_id, plan_status="approved",
+        extras={"origin_channel": platform},
+    )
 
 
 # ── Phase H integration: schedule fires enqueue jobs instead of running directly ──

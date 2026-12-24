@@ -238,14 +238,9 @@ class DiscordAdapter(BaseMessagingAdapter):
                 await interaction.response.send_message("Not authorised.", ephemeral=True)
                 return
             project = adapter.resolve_project(interaction.channel_id)
-            from tasks.scheduler import schedule_agent_task
+            from tasks.scheduler import schedule_bot_task
             await interaction.response.defer()
-            task_id = await schedule_agent_task(
-                name=description[:50],
-                description=description,
-                schedule="now",
-                project_id=project,
-            )
+            task_id = await schedule_bot_task("discord", description, project)
             await interaction.followup.send(
                 f"Task scheduled (`{project}`)!\nID: `{task_id}`\n\n{description}"
             )

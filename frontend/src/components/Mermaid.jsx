@@ -1,42 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import ExportMenu from './ExportMenu'
-
-// mermaid is ~1MB+; load it only when a diagram actually renders.
-let _mermaidPromise = null
-function loadMermaid() {
-  if (!_mermaidPromise) {
-    _mermaidPromise = import('mermaid').then(({ default: mermaid }) => {
-      initMermaid(mermaid)
-      return mermaid
-    })
-  }
-  return _mermaidPromise
-}
-
-function initMermaid(mermaid) {
-  mermaid.initialize({
-    startOnLoad: false,
-    theme: 'dark',
-    securityLevel: 'strict',
-    fontFamily: 'ui-sans-serif, system-ui, sans-serif',
-    // htmlLabels: false renders text as plain <text> instead of
-    // <foreignObject> + <div xhtml>. This is what makes the SVG
-    // self-contained — foreignObject breaks SVG viewers, taints
-    // <canvas> on rasterize, and is unsupported by svg2pdf.js.
-    flowchart: { htmlLabels: false, useMaxWidth: true },
-    class: { htmlLabels: false },
-    state: { htmlLabels: false },
-    themeVariables: {
-      background: '#0f172a',
-      primaryColor: '#1f2937',
-      primaryTextColor: '#e5e7eb',
-      primaryBorderColor: '#374151',
-      lineColor: '#9ca3af',
-      secondaryColor: '#111827',
-      tertiaryColor: '#1e293b',
-    },
-  })
-}
+import { renderMermaid } from '../utils/renderMermaid'
+import { mountWithoutRemote } from '../utils/remoteContent'
 
 let _idCounter = 0
 function nextId() {
@@ -58,16 +23,22 @@ export default function Mermaid({ code, basename = 'mermaid-diagram' }) {
     svgRef.current = null
     if (containerRef.current) containerRef.current.innerHTML = ''
     if (!code || !code.trim()) return
-    loadMermaid()
-      .then((mermaid) => mermaid.render(idRef.current, code))
-      .then((result) => {
+    // Rendered off to the side, then cleaned: neither step may fetch what the
+    // diagram names (utils/renderMermaid.js, utils/remoteContent.js).
+    renderMermaid(idRef.current, code)
+      .then((svg) => {
         if (cancelled || !containerRef.current) return
-        containerRef.current.innerHTML = result.svg
+        mountWithoutRemote(containerRef.current, svg)
         svgRef.current = containerRef.current.querySelector('svg')
         setHasSvg(!!svgRef.current)
       })
       .catch((err) => {
-        if (!cancelled) setError(err?.message || String(err))
+        const message = err?.message || String(err)
+        if (!cancelled) {
+          setError(/source image cannot be decoded/i.test(message)
+            ? 'This diagram uses a picture from another site, or one that is missing. Pantheon loads only its own pictures.'
+            : message)
+        }
       })
     return () => { cancelled = true }
   }, [code])

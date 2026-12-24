@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react'
-import { ChevronDown, ChevronRight, Zap, Brain, FileText, File, Loader2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, Zap, Brain, FileText, File, Loader2, Play } from 'lucide-react'
 import SandboxedHtml from '../SandboxedHtml'
 import Markdown from '../Markdown'
 import { useStore } from '../../store'
@@ -30,6 +30,8 @@ function FilePreview({ filePath, caption }) {
 
   const [textContent, setTextContent] = useState(null)
   const [loading, setLoading] = useState(false)
+  // A page's scripts can reach any site, so it runs on a click, not on sight.
+  const [runHtml, setRunHtml] = useState(false)
 
   // Fetch text content for text-based files
   useEffect(() => {
@@ -63,7 +65,15 @@ function FilePreview({ filePath, caption }) {
   if (ext === 'html' || ext === 'htm') {
     return (
       <div className="my-2 rounded-lg overflow-hidden border border-gray-700">
-        <SandboxedHtml path={filePath} projectId={projectId} title={caption || filePath} className="w-full bg-white" style={{ height: '400px' }} />
+        {runHtml ? (
+          <SandboxedHtml path={filePath} projectId={projectId} title={caption || filePath} className="w-full bg-white" style={{ height: '400px' }} />
+        ) : (
+          <button type="button" onClick={() => setRunHtml(true)}
+            className="w-full flex items-center gap-2 px-3 py-4 text-sm text-gray-200 bg-gray-900 hover:bg-gray-800 text-left">
+            <Play className="w-4 h-4 text-brand-400 flex-shrink-0" />
+            <span>Run this page <span className="text-gray-400">(it can contact other sites)</span></span>
+          </button>
+        )}
         <div className="bg-gray-800 px-3 py-1.5 text-xs text-gray-400 flex items-center gap-2">
           <FileText className="w-3 h-3" /> {caption || filePath}
         </div>

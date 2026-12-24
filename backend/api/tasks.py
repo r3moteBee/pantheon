@@ -50,6 +50,7 @@ async def create_task(req: CreateTaskRequest) -> dict[str, Any]:
             description=req.description,
             schedule=req.schedule,
             project_id=req.project_id,
+            plan_status="approved",   # the signed-in user's own request
             extras=extras,
         )
         return {

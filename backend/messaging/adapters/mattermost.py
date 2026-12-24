@@ -264,8 +264,8 @@ class MattermostAdapter(BaseMessagingAdapter):
                     if not arg:
                         await adapter.send_message(channel_id, "Usage: !task <description>")
                         return
-                    from tasks.scheduler import schedule_agent_task
-                    task_id = await schedule_agent_task(name=arg[:50], description=arg, schedule="now", project_id=project)
+                    from tasks.scheduler import schedule_bot_task
+                    task_id = await schedule_bot_task("mattermost", arg, project)
                     await adapter.send_message(channel_id, f"Task scheduled!\nID: {task_id}\nDescription: {arg}")
                     return
 

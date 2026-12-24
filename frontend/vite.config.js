@@ -9,6 +9,10 @@ const sameOrigin = { Origin: API }
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    // mermaid-frame.html: where diagrams are laid out (src/utils/renderMermaid.js)
+    rollupOptions: { input: ['index.html', 'mermaid-frame.html'] },
+  },
   server: {
     host: '0.0.0.0',
     port: 5173,

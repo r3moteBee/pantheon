@@ -22,6 +22,7 @@ import { useStore } from '../store'
 import Markdown from '../components/Markdown'
 import Mermaid from '../components/Mermaid'
 import ExportMenu from '../components/ExportMenu'
+import { mountWithoutRemote } from '../utils/remoteContent'
 
 function iconForType(ct) {
   if (!ct) return FileText
@@ -1263,9 +1264,10 @@ function SvgPreview({ svgContent, basename }) {
     svgRef.current = null
     if (!containerRef.current) return
     // SVG artifacts can be agent/ingest-authored; strip scripts + handlers.
-    containerRef.current.innerHTML = DOMPurify.sanitize(svgContent || '', {
+    // Its images, fonts and CSS may not come from another host either.
+    mountWithoutRemote(containerRef.current, DOMPurify.sanitize(svgContent || '', {
       USE_PROFILES: { svg: true, svgFilters: true },
-    })
+    }))
     svgRef.current = containerRef.current.querySelector('svg')
     setReady(!!svgRef.current)
   }, [svgContent])
@@ -1279,6 +1281,13 @@ function SvgPreview({ svgContent, basename }) {
       )}
     </div>
   )
+}
+
+// A converted document (DOCX): no scripts, and nothing loaded from elsewhere.
+function HtmlPreview({ html }) {
+  const ref = useRef(null)
+  useEffect(() => { if (ref.current) mountWithoutRemote(ref.current, DOMPurify.sanitize(html)) }, [html])
+  return <div ref={ref} className="p-6 prose prose-invert max-w-none" />
 }
 
 function PreviewBody({ artifact, preview }) {
@@ -1317,7 +1326,7 @@ function PreviewBody({ artifact, preview }) {
     return <iframe src={preview.url} title="PDF" className="w-full h-full" />
   }
   if (preview.type === 'html') {
-    return <div className="p-6 prose prose-invert max-w-none" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(preview.content || '') }} />
+    return <HtmlPreview html={preview.content || ''} />
   }
   if (preview.type === 'sheet') {
     return (

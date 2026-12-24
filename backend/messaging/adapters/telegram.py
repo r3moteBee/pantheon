@@ -204,13 +204,8 @@ class TelegramAdapter(BaseMessagingAdapter):
                     await update.message.reply_text("Usage: /task <description>")
                     return
                 project = adapter.resolve_project(update.effective_chat.id)
-                from tasks.scheduler import schedule_agent_task
-                task_id = await schedule_agent_task(
-                    name=description[:50],
-                    description=description,
-                    schedule="now",
-                    project_id=project,
-                )
+                from tasks.scheduler import schedule_bot_task
+                task_id = await schedule_bot_task("telegram", description, project)
                 await update.message.reply_text(f"Task scheduled ({project})!\nID: {task_id}\n\n{description}")
 
             # ── /memory ─────────────────────────────────────────────
